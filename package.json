@@ -1,0 +1,29 @@
+{
+  "name": "drop-vj",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "fixtures": "tsx scripts/make-fixtures.ts",
+    "e2e": "npm run fixtures && playwright test",
+    "e2e:fake-mic": "npm run fixtures && FAKE_MIC=1 playwright test --project=fake-mic-kick128"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@types/node": "^26.6.6",
+    "@types/three": "0.186.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8",
+    "vitest": "^5.1.1"
+  },
+  "dependencies": {
+    "three": "0.186.1"
+  }
+}

@@ -1,0 +1,7 @@
+node_modules/
+dist/
+test-tracks/
+tests/fixtures/*.wav
+test-results/
+playwright-report/
+.claude/settings.local.json
