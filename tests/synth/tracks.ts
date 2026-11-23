@@ -183,6 +183,8 @@ export interface BuildDropOptions {
   grooveBars?: number;
   buildBars?: number;
   dropBars?: number;
+  /** Pre-drop break: the last N beats of the build are silent (default 0). */
+  breakBeats?: number;
   seed?: number;
 }
 
@@ -211,13 +213,16 @@ export function makeBuildDrop(o: BuildDropOptions = {}): SynthTrack {
   const drop = grid[dropBeat];
 
   renderGroove(pcm, sr, rng, grid, 0, buildBeat, GROOVES.house);
-  renderGroove(pcm, sr, rng, grid, buildBeat, dropBeat, { hats: { steps: [0, 2, 4, 6, 8, 10, 12, 14], amp: 0.25 } });
-  addRiser(pcm, sr, rng, buildStart, drop, 0.4);
+  const breakBeats = o.breakBeats ?? 0;
+  const soundEnd = dropBeat - breakBeats;
+  renderGroove(pcm, sr, rng, grid, buildBeat, soundEnd, { hats: { steps: [0, 2, 4, 6, 8, 10, 12, 14], amp: 0.25 } });
+  addRiser(pcm, sr, rng, buildStart, grid[soundEnd], 0.4);
   for (let bar = 0; bar < buildBars; bar++) {
     const p = bar / buildBars;
     const perBeat = bar === buildBars - 1 ? 8 : p < 0.5 ? 1 : p < 0.75 ? 2 : 4;
     const amp = 0.2 + 0.4 * p;
     for (let beat = 0; beat < 4; beat++) {
+      if (buildBeat + bar * 4 + beat >= soundEnd) continue;
       const t0 = grid[buildBeat + bar * 4 + beat];
       for (let k = 0; k < perBeat; k++) addSnare(pcm, sr, rng, t0 + (k / perBeat) * period, amp);
     }
@@ -241,7 +246,7 @@ export function makeBuildDrop(o: BuildDropOptions = {}): SynthTrack {
       { label: 'build', start: buildStart, end: drop },
       { label: 'drop', start: drop, end: duration },
     ],
-    markers: { buildStart, drop },
+    markers: breakBeats ? { buildStart, drop, breakStart: grid[soundEnd] } : { buildStart, drop },
   };
 }
 

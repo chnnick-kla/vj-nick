@@ -15,5 +15,25 @@ html, body { margin: 0; height: 100%; background: #000; color: #eee; overflow: h
 [hidden] { display: none !important; }
 #output { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
 #start, #controls, #debug, #error { z-index: 1; }
-body.idle { cursor: none; }
-body.idle #controls, body.idle #debug { display: none; }
+body.ui-hidden { cursor: none; }
+body.ui-hidden #controls, body.ui-hidden #debug, body.ui-hidden #custom { display: none; }
+#custom { position: fixed; right: 12px; top: 60px; z-index: 2; width: min(620px, calc(100vw - 24px)); max-height: calc(100vh - 80px);
+  overflow: auto; display: flex; flex-direction: column; gap: 8px; background: rgba(10, 10, 14, 0.92); padding: 10px;
+  border-radius: 8px; font-size: 13px; box-sizing: border-box; }
+#custom .row { display: flex; gap: 8px; flex-wrap: wrap; }
+#custom input { flex: 1; min-width: 140px; }
+#custom textarea { height: 320px; resize: vertical; font: 12px/1.45 ui-monospace, monospace; tab-size: 2; white-space: pre;
+  background: #050508; color: #ddd; border: 1px solid #333; border-radius: 4px; padding: 6px; }
+#custom-errors { font: 12px ui-monospace, monospace; display: flex; flex-direction: column; gap: 2px; }
+#custom-errors.bad { color: #f88; }
+#custom-errors.ok { color: #8f8; }
+#custom-errors button { all: unset; cursor: pointer; text-decoration: underline dotted; }
+#custom-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+#custom-list li { display: flex; }
+#custom-list button[aria-pressed="true"] { background: #f5a; color: #000; }
+#custom pre { white-space: pre-wrap; font: 11px/1.4 ui-monospace, monospace; color: #aaa; margin: 6px 0 0; }
+#hint { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 1; padding: 6px 12px;
+  border-radius: 6px; background: rgba(0, 0, 0, 0.6); color: #ccc; font: 13px system-ui, sans-serif; pointer-events: none;
+  opacity: 1; transition: opacity 0.6s ease 1.5s; }
+#hint.fade { opacity: 0; }
+#controls button[aria-pressed="true"] { background: #f5a; color: #000; }

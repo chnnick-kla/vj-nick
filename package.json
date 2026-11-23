@@ -12,7 +12,8 @@
     "test:watch": "vitest",
     "fixtures": "tsx scripts/make-fixtures.ts",
     "e2e": "npm run fixtures && playwright test",
-    "e2e:fake-mic": "npm run fixtures && FAKE_MIC=1 playwright test --project=fake-mic-kick128"
+    "e2e:fake-mic": "npm run fixtures && FAKE_MIC=1 playwright test --project=fake-mic-kick128",
+    "analyze": "tsx scripts/analyze-recording.ts"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",

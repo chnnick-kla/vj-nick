@@ -1,11 +1,12 @@
 import type { AnalysisFrame } from '../audio/messages.ts';
 import { musicState } from '../state/musicState.ts';
+import { download } from './download.ts';
 
 const HISTORY_SECONDS = 4;
 const W = 480;
 const H = 265;
 
-interface Mark {
+export interface Mark {
   wallTime: string;
   audioTime: number;
   state: Omit<typeof musicState, 'spectrum'>;
@@ -27,6 +28,12 @@ export class DebugOverlay {
   scene = '';
   /** Beat gate (0..1): how much beat flashing the scene is allowed. */
   gate = 0;
+  palette = '';
+  /** Flash limiter: flashes in the last second, red flashes, damping 0..1. */
+  limiter = { flashes: 0, redFlashes: 0, damping: 0, pulseScale: 1 };
+  strobe = false;
+  /** Seconds recorded so far, or -1 when not recording. */
+  recording = -1;
 
   constructor() {
     this.el.id = 'debug';
@@ -71,12 +78,7 @@ export class DebugOverlay {
   }
 
   private exportMarks() {
-    const blob = new Blob([JSON.stringify(this.marks, null, 2)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `drop-marks-${Date.now()}.json`;
-    a.click();
-    URL.revokeObjectURL(a.href);
+    download(`drop-marks-${Date.now()}.json`, JSON.stringify(this.marks, null, 2), 'application/json');
   }
 
   draw() {
@@ -84,8 +86,13 @@ export class DebugOverlay {
     const g = this.g;
     this.bpmEl.textContent = s.bpm > 0 ? `${s.bpm.toFixed(1)} BPM` : '--- BPM';
     this.infoEl.textContent =
-      `tempo ${(s.confidence * 100).toFixed(0)}%  ·  beat ${(s.beatConfidence * 100).toFixed(0)}%  ·  ${s.section}  ·  flash ${(this.gate * 100).toFixed(0)}%  ·  ${this.fps.toFixed(0)} fps` +
-      `  ·  marks ${this.marks.length}\nscene ${this.scene}  ·  ${this.source}`;
+      `tempo ${(s.confidence * 100).toFixed(0)}%  ·  beat ${(s.beatConfidence * 100).toFixed(0)}%  ·  gate ${(this.gate * 100).toFixed(0)}%  ·  ${this.fps.toFixed(0)} fps` +
+      `  ·  marks ${this.marks.length}` +
+      `${this.recording >= 0 ? `  ·  ● REC ${Math.floor(this.recording / 60)}:${String(Math.floor(this.recording % 60)).padStart(2, '0')}` : ''}\n` +
+      `${s.section}${s.section === 'build' ? ` ${(s.buildProgress * 100).toFixed(0)}%${s.gap ? ' · break' : s.rollRate ? ` · roll 1/${4 * s.rollRate}` : ''}${s.expectedDrop >= 0 ? ` · drop in ${Math.max(0, s.expectedDrop - s.time).toFixed(1)}s` : ''}` : ''}  ·  scene ${this.scene}  ·  palette ${this.palette}` +
+      `  ·  strobe ${this.strobe ? 'on' : 'off'}  ·  flashes/s ${this.limiter.flashes}/${this.limiter.redFlashes}` +
+      `${this.limiter.pulseScale < 1 ? ` pulses ${(this.limiter.pulseScale * 100).toFixed(0)}%` : ''}` +
+      `${this.limiter.damping > 0 ? ` damped ${(this.limiter.damping * 100).toFixed(0)}%` : ''}\n${this.source}`;
 
     g.clearRect(0, 0, W, H);
     g.fillStyle = 'rgba(0,0,0,0.6)';

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { MusicState } from '../../state/musicState.ts';
+import { PALETTES, toneColors } from '../palettes.ts';
 import type { VisualScene } from './types.ts';
 
 /**
@@ -29,7 +30,8 @@ uniform float uAspect;
 uniform float uTime;
 uniform float uTravel;    // integrated depth travelled (wrapped)
 uniform float uRot;       // integrated spin, in turns
-uniform float uHue;       // base hue, steps per bar
+uniform vec3  uColA;      // palette colour of this bar (sRGB), glides on bar lines
+uniform vec3  uColB;      // its neighbour
 uniform vec2  uOffset;    // tunnel centre: sway + build shake
 
 uniform float uBeatAmt;   // beat-synced intensity (0 = ignore the beat clock)
@@ -39,12 +41,20 @@ uniform float uFlowAmt;   // energy-driven intensity
 uniform float uBass;      // smoothed levels * flowAmt
 uniform float uHigh;
 uniform float uBuild;     // 0..1 buildup
+uniform float uSpeed;     // depth units per second (rings passing each pixel per second)
 
 const float TAU = 6.2831853;
+
+// Every pixel sees the depth patterns go by at (pattern frequency in z) * speed. Above ~3 per second that
+// is a full-screen flicker (WCAG 2.3.1), so fade each pattern toward its average between 3 and 6 Hz:
+// the eye reads it as motion blur, and the flash limiter's budget is left for the drop.
+float steady(float perZ) {
+  return 1.0 - smoothstep(3.0, 6.0, perZ * uSpeed);
+}
 const float SEGMENTS = 12.0;
 
-vec3 hue2rgb(float h) {
-  return clamp(abs(fract(h + vec3(0.0, 2.0, 1.0) / 3.0) * 6.0 - 3.0) - 1.0, 0.0, 1.0);
+vec3 srgbToLinear(vec3 c) {
+  return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
 }
 
 float hash(vec2 p) {
@@ -78,7 +88,7 @@ void main() {
   // atan seam: fwidth spikes where the angle wraps; take the smaller of two offset copies.
   float fws = min(fwidth(s), fwidth(fract(ang + 0.5) * SEGMENTS));
 
-  // --- rings (primary hue) ---
+  // --- rings (palette colour A) ---
   // Measured in screen units (depth distance / dz/dr) so near rings stay crisp lines, not fat bands.
   float zPerScreen = 0.32 / (r * r);
   float dRing = abs(fract(z + 0.5) - 0.5) / zPerScreen;
@@ -87,29 +97,33 @@ void main() {
   float ring = smoothstep(ringW + fwr, ringW, dRing);
   float ringGlow = exp(-dRing * (55.0 - 30.0 * uBeat) / (0.3 + r));
 
-  // --- spokes (complementary hue) ---
+  // --- spokes (palette colour B) ---
   float segGlow;
   float seg = lineAt(s, fws, 0.022, 12.0, segGlow);
 
   // --- highs: fine sub-rings + sparkling panels ---
   float fineGlow;
-  float fine = lineAt(z * 4.0, fwz * 4.0, 0.04, 30.0, fineGlow) * uHigh * clamp(1.2 - fwz * 12.0, 0.0, 1.0);
-  float spark = hash(vec2(ringId, segId) + floor(uTime * 18.0));
-  spark = step(1.0 - 0.22 * uHigh, spark) * uHigh;
+  float fine = lineAt(z * 4.0, fwz * 4.0, 0.04, 30.0, fineGlow) * uHigh * clamp(1.2 - fwz * 12.0, 0.0, 1.0) * steady(4.0);
+  // Twinkling panels: each panel's own smooth 0.7-1.9 Hz twinkle (an 18 Hz random sparkle on the big
+  // outer panels was a flicker hazard, and it peaked in builds where risers push the highs up).
+  float h = hash(vec2(ringId, segId));
+  float tw = 0.5 + 0.5 * sin(TAU * (uTime * (0.7 + 1.2 * h) + h * 7.0));
+  float spark = smoothstep(1.0 - 0.3 * uHigh, 1.0, tw * step(0.6, h)) * uHigh;
 
   // --- colour ---
-  float h1 = uHue + 0.04 * sin(ringId * 1.7);
-  vec3 cRing = hue2rgb(h1);
-  vec3 cSeg = hue2rgb(h1 + 0.5);
-  vec3 cPanel = hue2rgb(h1 + 0.12 * mod(ringId + segId, 2.0));
+  vec3 cRing = mix(uColA, uColB, 0.15 + 0.15 * sin(ringId * 1.7));
+  vec3 cSeg = uColB;
+  vec3 cPanel = mix(uColA, uColB, 0.35 * mod(ringId + segId, 2.0));
 
   // Checker panels: dim saturated fill, lit harder by bass.
-  float checker = mod(ringId + segId, 2.0);
+  float checker = mix(0.5, mod(ringId + segId, 2.0), steady(0.5));
   float panel = checker * (0.025 + 0.11 * uBass);
 
   vec3 col = vec3(0.0);
   col += cPanel * panel;
-  col += cRing * (ring * (1.1 + 0.6 * uBeat) + ringGlow * (0.18 + 0.35 * uBeat + 0.25 * uBass));
+  // Ring glow is wide enough to flicker the whole screen at speed; the crisp line itself is thin.
+  float ringSteady = steady(1.0);
+  col += cRing * (ring * (1.1 + 0.6 * uBeat) * mix(0.5, 1.0, ringSteady) + ringGlow * (0.18 + 0.35 * uBeat + 0.25 * uBass) * mix(0.35, 1.0, ringSteady));
   col += cSeg * (seg * 0.9 + segGlow * 0.18);
   col += mix(cRing, vec3(1.0), 0.5) * fine * 0.6;
   col += mix(cPanel, vec3(1.0), 0.6) * spark * 0.9;
@@ -131,12 +145,14 @@ void main() {
   col *= mix(1.0 - 0.6 * uBuild, 1.0 + 0.5 * uBuild, smoothstep(0.25, 0.8, peak));
   col = mix(col, vec3(max(col.r, max(col.g, col.b))), uBuild * 0.85 * smoothstep(0.3, 0.9, peak));
 
-  gl_FragColor = vec4(min(col, vec3(1.0)), 1.0);
+  // The shader works in display (sRGB) values; the render target is linear.
+  gl_FragColor = vec4(srgbToLinear(min(col, vec3(1.0))), 1.0);
 }
 `;
 
 const TRAVEL_WRAP = 256; // even, so ring parity/checker survives the wrap
-const HUE_STEP_PER_BAR = 0.17;
+/** Fallback when the director hasn't set a palette (sRGB). */
+const DEFAULT_PALETTE = toneColors(PALETTES[0], 'drop');
 
 export function createTunnelScene(): TunnelScene {
   const scene = new THREE.Scene();
@@ -147,7 +163,8 @@ export function createTunnelScene(): TunnelScene {
     uTime: { value: 0 },
     uTravel: { value: 0 },
     uRot: { value: 0 },
-    uHue: { value: 0.83 },
+    uColA: { value: new THREE.Vector3(1, 0.1, 0.66) },
+    uColB: { value: new THREE.Vector3(0, 0.9, 1) },
     uOffset: { value: new THREE.Vector2() },
     uBeatAmt: { value: 1 },
     uBeat: { value: 0 },
@@ -156,6 +173,7 @@ export function createTunnelScene(): TunnelScene {
     uBass: { value: 0 },
     uHigh: { value: 0 },
     uBuild: { value: 0 },
+    uSpeed: { value: 0 },
   };
 
   const geometry = new THREE.PlaneGeometry(2, 2);
@@ -174,10 +192,13 @@ export function createTunnelScene(): TunnelScene {
   let clock = 0;
   let travel = 0;
   let rot = 0;
-  let hue = 0.83;
-  let hueTarget = 0.83;
+  let bar = 0;
+  let barClock = 0;
   let prevBarPhase = 0;
+  const tmpA = new THREE.Vector3();
+  const tmpB = new THREE.Vector3();
   let energy = 0;
+  let speedHold = 0;
   let bass = 0;
   let mid = 0;
   let high = 0;
@@ -194,6 +215,8 @@ export function createTunnelScene(): TunnelScene {
       const beatAmt = state.bpm > 0 ? clamp01(self.beatAmount) : 0;
       const flowAmt = clamp01(self.flowAmount);
       const build = clamp01(state.buildProgress);
+      const inhale = clamp01(self.inhale ?? 0);
+      const roll = state.bpm > 0 ? (self.subdivision ?? 0) : 0;
 
       // Smooth the auto-gained levels so speed doesn't jitter frame to frame.
       const kSlow = 1 - Math.exp(-dt * 6);
@@ -206,22 +229,36 @@ export function createTunnelScene(): TunnelScene {
       // Speed: base + energy-driven cruise + beat surge, all scaled up by the build.
       const flowSpeed = 2.2 * energy + 1.4 * bass;
       const beatSurge = 3.0 * state.beatPulse;
-      const speed = (0.3 + flowSpeed * flowAmt + beatSurge * beatAmt) * (1 + 2.5 * build);
+      // Build: a speed surge on every snare-roll step (motion only: a brightness pulse at 8 per beat would
+      // be an ~18 Hz flicker), smaller as the roll doubles. At 32nds the roll is a continuous rush: no
+      // surges, just the build's acceleration (surges there cost flash budget the drop needs).
+      const rollPhase = roll ? (state.beatPhase * roll) % 1 : 1;
+      const rollSurge = roll && roll < 8 ? (1.6 / Math.sqrt(roll)) * Math.exp(-rollPhase * 5) : 0;
+      // The inhale (pre-drop break): the tunnel coasts almost to a stop.
+      const speed = (0.3 + flowSpeed * flowAmt + beatSurge * beatAmt + rollSurge) * (1 + 2.5 * build) * (1 - 0.9 * inhale);
       travel = (travel + speed * dt) % TRAVEL_WRAP;
-      rot = (rot + dt * (0.01 + 0.06 * mid * flowAmt) * (1 + build)) % 1;
+      // Peak-hold (instant attack, ~0.6 s release): pattern contrast must not pump with the surges.
+      speedHold = speed > speedHold ? speed : speedHold + (speed - speedHold) * (1 - Math.exp(-dt / 0.6));
+      uniforms.uSpeed.value = speedHold;
+      rot = (rot + dt * (0.01 + 0.06 * mid * flowAmt) * (1 + build) * (1 - inhale)) % 1;
 
-      // Colour: step the hue on each new bar, glide to it; slow drift if there's no clock.
-      if (state.bpm > 0 && state.barPhase < prevBarPhase - 0.5) hueTarget += HUE_STEP_PER_BAR;
-      prevBarPhase = state.barPhase;
-      hueTarget += dt * 0.006;
-      hue += (hueTarget - hue) * (1 - Math.exp(-dt * 5));
-      if (hue > 64) {
-        hue -= 64;
-        hueTarget -= 64;
+      // Colour: step to the next palette colour on the director's colour cue and glide to it. Standalone
+      // (no director), fall back to each new bar (every 7.5 s with no clock).
+      barClock += dt;
+      if ((state.bpm > 0 && state.barPhase < prevBarPhase - 0.5) || (state.bpm <= 0 && barClock > 7.5)) {
+        bar = (bar + 1) % 1024;
+        barClock = 0;
       }
+      prevBarPhase = state.barPhase;
+      const step = self.colorStep ?? bar;
+      const pal = self.palette?.length ? self.palette : DEFAULT_PALETTE;
+      const a = pal[step % pal.length], b = pal[(step + 1) % pal.length];
+      const kCol = 1 - Math.exp(-dt * 5);
+      uniforms.uColA.value.lerp(tmpA.set(a[0], a[1], a[2]), kCol);
+      uniforms.uColB.value.lerp(tmpB.set(b[0], b[1], b[2]), kCol);
 
       // Centre: slow energy-driven sway + buildup shake.
-      const shake = 0.018 * build * build;
+      const shake = 0.018 * build * build * (1 - inhale);
       uniforms.uOffset.value.set(
         0.07 * flowAmt * Math.sin(clock * 0.31) + shake * (Math.sin(clock * 47.3) + Math.sin(clock * 31.1)),
         0.045 * flowAmt * Math.sin(clock * 0.23 + 1.3) + shake * (Math.sin(clock * 41.7) + Math.sin(clock * 27.9)),
@@ -230,7 +267,6 @@ export function createTunnelScene(): TunnelScene {
       uniforms.uTime.value = clock % 1000;
       uniforms.uTravel.value = travel;
       uniforms.uRot.value = rot;
-      uniforms.uHue.value = hue + 0.04 * state.barPhase;
       uniforms.uBeatAmt.value = beatAmt;
       uniforms.uBeat.value = state.beatPulse * beatAmt;
       uniforms.uBeatPhase.value = state.beatPhase;

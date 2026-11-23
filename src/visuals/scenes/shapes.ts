@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { MusicState } from '../../state/musicState.ts';
+import { PALETTES, toneColors } from '../palettes.ts';
 import type { VisualScene } from './types.ts';
 
 /**
@@ -9,8 +10,8 @@ import type { VisualScene } from './types.ts';
  *
  * Two separate intensities, so the Phase 3 director can crossfade them by tempo confidence:
  * - `beatAmount`: everything locked to the beat clock (scale punch with outward ripple, stepped
- *   rotation eased over the beat, beat flash, centre fill). Arrangement/colour changes also
- *   follow the bar clock while a tempo exists.
+ *   rotation eased over the beat, beat flash, centre fill). Arrangement and colour changes follow
+ *   the director's `variation` / `colorStep` cues (standalone: every 16 bars / every bar).
  * - `flowAmount`: everything driven by continuous levels (sub/bass size, energy brightness and
  *   drift rotation, mid breathing, high jitter/echo detail).
  */
@@ -22,9 +23,9 @@ export interface ShapesScene extends VisualScene {
 const MAX_RINGS = 10;
 const TAU = Math.PI * 2;
 
-/** Polygon side count, one per bar. */
+/** Polygon side count, one per variation. */
 const SIDES_SEQ = [6, 3, 4, 6, 3, 5, 4, 3];
-/** Arrangement, one per 4 bars. */
+/** Arrangement, one per variation. */
 const MODE_CONCENTRIC = 0; // same polygon, twist wave
 const MODE_COUNTER = 1; // alternating directions + half-sector offset (star lattice)
 const MODE_MIXED = 2; // triangle/square/hexagon per ring
@@ -32,8 +33,8 @@ const MODE_GRID = 3; // grid of small nested polygons, ripple from centre
 const MODE_SEQ = [MODE_CONCENTRIC, MODE_COUNTER, MODE_MIXED, MODE_GRID];
 const MIXED_SIDES = [3, 4, 6];
 
-/** Saturated EDM palette (sRGB); neighbours are the two tones of a bar. */
-const PALETTE = [0xff1aa8, 0x00e5ff, 0xff6a00, 0xa020ff, 0x7dff1a, 0x2a5bff].map((h) => new THREE.Color(h));
+/** Fallback when the director hasn't set a palette (sRGB); neighbours are the two tones of a bar. */
+const DEFAULT_PALETTE = toneColors(PALETTES[0], 'drop');
 
 const vertexShader = /* glsl */ `
 varying vec2 vUv;
@@ -222,6 +223,10 @@ export function createShapesScene(): ShapesScene {
       const hasBeat = state.bpm > 0 && state.beatIndex >= 0;
       const beatAmount = hasBeat ? clamp01(self.beatAmount) : 0;
       const flowAmount = clamp01(self.flowAmount);
+      const inhale = clamp01(self.inhale ?? 0);
+      // Build: the snare roll's grid steps the rotation even though beatAmount is muted (no kick).
+      const roll = hasBeat && (self.subdivision ?? 0) > 0 ? self.subdivision! : 0;
+      const stepAmount = roll ? Math.max(beatAmount, 0.8) : beatAmount;
 
       // Smooth levels a little so flow motion doesn't flicker.
       const k = 1 - Math.exp(-dt * 18);
@@ -243,20 +248,27 @@ export function createShapesScene(): ShapesScene {
       }
       // Without a tempo, arrangements still change on a slow wall clock.
       const bar = hasBeat ? Math.floor(beatCount / 4) : Math.floor(t / 7.5);
-      const mode = MODE_SEQ[Math.floor(bar / 4) % MODE_SEQ.length];
-      const barSides = SIDES_SEQ[((bar % SIDES_SEQ.length) + SIDES_SEQ.length) % SIDES_SEQ.length];
+      // Look changes come from the director's cues (drops and long phrases), not from our bar count:
+      // a per-bar polygon change and 4-bar layout change made calm sections restless.
+      const variation = self.variation ?? Math.floor(bar / 16);
+      const look = Math.floor(variation);
+      const mode = MODE_SEQ[look % MODE_SEQ.length];
+      const barSides = SIDES_SEQ[look % SIDES_SEQ.length];
+      const colorIdx = self.colorStep ?? bar;
 
       // ---- stepped rotation (beatAmount) -----------------------------------------------
-      // One step per beat, 2 or 4 per beat as the build rises. Each step turns half a sector,
-      // flipping vertex-up <-> edge-up, and eases in over the first ~half of the step.
-      const subdiv = build > 0.66 ? 4 : build > 0.33 ? 2 : 1;
+      // One step per beat; in a build, one per snare-roll hit (1, 2, 4, 8 per beat: the roll doubles
+      // in stages toward the drop). Each step turns half a sector, flipping vertex-up <-> edge-up,
+      // and eases in over the first ~half of the step. Smaller steps at 8 per beat so it reads as a spin-up.
+      const subdiv = roll || 1;
+      const stepSize = roll >= 8 ? 0.5 : 1;
       const stepPos = (beatCount + phase) * subdiv;
       const stepIdx = Math.floor(stepPos);
       const stepPhase = hasBeat ? stepPos - stepIdx : 1;
       if (hasBeat && stepIdx !== lastStepIdx) {
         stepFrom = stepTo;
         const jump = stepIdx - lastStepIdx;
-        if (jump > 0 && jump < 8) stepTo += (Math.PI / barSides) * beatAmount;
+        if (jump > 0 && jump < 16) stepTo += (Math.PI / barSides) * stepAmount * stepSize;
         lastStepIdx = stepIdx;
         if (stepTo > TAU * 60) {
           stepTo -= TAU * 60;
@@ -265,17 +277,21 @@ export function createShapesScene(): ShapesScene {
       }
 
       // ---- continuous drift (flowAmount) -----------------------------------------------
-      flowRot = (flowRot + dt * flowAmount * (0.08 + 0.45 * smEnergy) * (1 + 2 * build)) % (TAU * 60);
+      // (held still through the pre-drop break)
+      flowRot = (flowRot + dt * (1 - inhale) * flowAmount * (0.08 + 0.45 * smEnergy) * (1 + 2 * build)) % (TAU * 60);
 
       // ---- colours: two tones per bar, toward white with the build -----------------------
-      const pi = ((bar % PALETTE.length) + PALETTE.length) % PALETTE.length;
-      colA.copy(PALETTE[pi]).lerp(white, build * 0.75);
-      colB.copy(PALETTE[(pi + 1) % PALETTE.length]).lerp(white, build * 0.75);
+      const pal = self.palette?.length ? self.palette : DEFAULT_PALETTE;
+      const pi = ((colorIdx % pal.length) + pal.length) % pal.length;
+      const a = pal[pi], b = pal[(pi + 1) % pal.length];
+      colA.setRGB(a[0], a[1], a[2], THREE.SRGBColorSpace).lerp(white, build * 0.75);
+      colB.setRGB(b[0], b[1], b[2], THREE.SRGBColorSpace).lerp(white, build * 0.75);
 
       // ---- per-ring parameters -----------------------------------------------------------
       const count = Math.min(MAX_RINGS, 7 + Math.round(build * 3));
       const gap = 0.072 * (1 - 0.4 * build);
-      const zoom = 1 + flowAmount * (0.1 * smSub + 0.06 * smBass);
+      // The inhale pulls every ring toward the centre, so the drop can burst back out.
+      const zoom = (1 + flowAmount * (0.1 * smSub + 0.06 * smBass)) * (1 - 0.45 * inhale);
       for (let i = 0; i < MAX_RINGS; i++) {
         const even = (i & 1) === 0;
         // Outward ripple: ring i punches ~i*25 ms later.
@@ -292,7 +308,7 @@ export function createShapesScene(): ShapesScene {
           offset = even ? 0 : Math.PI / n;
           lag = 0;
         } else if (mode === MODE_MIXED) {
-          n = MIXED_SIDES[(i + bar) % 3];
+          n = MIXED_SIDES[(i + look) % 3];
           dir = even ? 1 : -1;
           lag = i * 0.02;
         } else if (mode === MODE_GRID) {
@@ -328,7 +344,7 @@ export function createShapesScene(): ShapesScene {
       u.uGridRot.value = flowRot * 0.25;
       u.uGridScale.value = 0.32 * (1 - 0.3 * build) * zoom;
       // Build shake: jittery offset that grows with the build, kicked harder on each beat.
-      const shake = build * build * (0.012 + 0.012 * pulse[0]);
+      const shake = build * build * (0.012 + 0.012 * pulse[0]) * (1 - inhale);
       u.uShake.value.set(
         shake * (Math.sin(t * 61.3) + 0.5 * Math.sin(t * 97.1 + 1.3)),
         shake * (Math.sin(t * 53.7 + 2.1) + 0.5 * Math.sin(t * 89.9 + 0.4)),

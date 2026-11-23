@@ -1,5 +1,5 @@
 import workletUrl from './analyzer.worklet.ts?worker&url';
-import type { AnalysisFrame } from './messages.ts';
+import type { AnalysisFrame, AudioChunk, WorkletMessage } from './messages.ts';
 
 export interface InputDevice {
   deviceId: string;
@@ -23,21 +23,44 @@ export class AudioInput {
   readonly ctx = new AudioContext({ latencyHint: 'interactive' });
   private node!: AudioWorkletNode;
   private readonly gain = this.ctx.createGain();
+  /** Main-thread FFT + waveform for custom shaders' Shadertoy sound texture (fftSize 2048, like Shadertoy). */
+  private readonly analyser = this.ctx.createAnalyser();
+  private readonly freq: Uint8Array<ArrayBuffer>;
+  private readonly wave: Uint8Array<ArrayBuffer>;
   private stopCurrent: (() => void) | null = null;
   private request = 0;
   private mode: 'none' | 'mic' | 'file' = 'none';
   private inputLatency = DEFAULT_INPUT_LATENCY;
   onFrame: (f: AnalysisFrame) => void = () => {};
+  /** Recorded audio while `setRecording(true)`. */
+  onAudio: (c: AudioChunk) => void = () => {};
   /** Called after every source switch (after the analyzer was reset). */
   onSourceChange: () => void = () => {};
   sourceLabel = '';
   /** deviceId of the mic actually opened (may differ from the one asked for, e.g. ''). */
   activeDeviceId = '';
 
+  constructor() {
+    this.analyser.fftSize = 2048;
+    this.freq = new Uint8Array(this.analyser.frequencyBinCount);
+    this.wave = new Uint8Array(this.analyser.fftSize);
+    this.gain.connect(this.analyser);
+  }
+
+  /** Current FFT bytes (0..~24 kHz) and waveform bytes (128 = silence) of the input after gain. */
+  soundBytes(): { freq: Uint8Array; wave: Uint8Array } {
+    this.analyser.getByteFrequencyData(this.freq);
+    this.analyser.getByteTimeDomainData(this.wave);
+    return { freq: this.freq, wave: this.wave };
+  }
+
   async init() {
     await this.ctx.audioWorklet.addModule(workletUrl);
     this.node = new AudioWorkletNode(this.ctx, 'drop-analyzer', { numberOfOutputs: 1 });
-    this.node.port.onmessage = (e: MessageEvent<AnalysisFrame>) => this.onFrame(e.data);
+    this.node.port.onmessage = (e: MessageEvent<WorkletMessage>) => {
+      if (e.data.type === 'audio') this.onAudio(e.data);
+      else this.onFrame(e.data);
+    };
     this.gain.connect(this.node);
     // Output is silent; connecting it keeps the node pulled by the graph in every browser.
     this.node.connect(this.ctx.destination);
@@ -93,6 +116,11 @@ export class AudioInput {
     src.start();
     this.activeDeviceId = '';
     this.sourceLabel = file.name;
+  }
+
+  /** Start/stop sending the analyzer's input (mono, after gain) to `onAudio`. */
+  setRecording(on: boolean) {
+    this.node.port.postMessage({ type: 'record', on });
   }
 
   setGain(value: number) {

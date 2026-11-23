@@ -51,6 +51,8 @@ export interface BeatState {
   barPhase: number;
   beatIndex: number;
   lastBeatTime: number;
+  /** Beat-synchronous kick score (~3 four-on-the-floor, ~0.75 half-time, < 0.5 kickless). Updated once per beat. */
+  kickPresence: number;
 }
 
 export interface BeatTrackerOptions {

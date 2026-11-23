@@ -1,51 +1,157 @@
 import * as THREE from 'three';
+import { Director, type DirectorFrame } from '../director/director.ts';
 import type { MusicState } from '../state/musicState.ts';
 import { BeatGate } from './beatGate.ts';
+import { FlashLimiter } from './flashLimiter.ts';
+import { PALETTES, toneColors, type Rgb } from './palettes.ts';
+import { PostChain } from './post.ts';
 import type { SceneFactory, VisualScene } from './scenes/types.ts';
+import { Strobe } from './strobe.ts';
 
-/** Owns the WebGL canvas and the active scene. Post FX and layering come in Phase 4. */
+const BLACKOUT_TAU = 0.08;
+/** Output brightness lost at full inhale (pre-drop break), so the drop lands from near-dark. */
+const INHALE_DIM = 0.6;
+
+/**
+ * Owns the WebGL canvas, the active scene and the output chain:
+ * director (scene, palette, intensity, drop flash) -> scene -> post (strobe, blackout, flash limiter).
+ */
 export class Renderer {
   readonly canvas: HTMLCanvasElement;
   private readonly gl: THREE.WebGLRenderer;
+  private readonly post: PostChain;
   private active: VisualScene | null = null;
   private activeIndex = -1;
   readonly beatGate = new BeatGate();
+  readonly director: Director;
+  readonly strobe = new Strobe();
+  readonly limiter = new FlashLimiter();
+  /** Fade to black (B). */
+  blackout = false;
+  private dim = 1;
+  private palette: Rgb[] = [];
+  private paletteKey = '';
+  private dropFlashAllowed = false;
+  private lastDropFlash = 0;
+  private readonly white = new THREE.Color(1, 1, 1);
+  /** Last director output, for the debug overlay. */
+  frame: DirectorFrame | null = null;
 
   constructor(
     container: HTMLElement,
     readonly scenes: { name: string; create: SceneFactory }[],
   ) {
-    this.gl = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this.gl = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
     this.gl.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.gl.setClearColor(0x000000, 1);
     this.canvas = this.gl.domElement;
     this.canvas.id = 'output';
     container.prepend(this.canvas);
+    this.post = new PostChain(this.gl);
+    this.director = new Director({ sceneCount: scenes.length });
     window.addEventListener('resize', () => this.resize());
+    this.resize();
   }
 
   get sceneName() {
     return this.active?.name ?? '';
   }
 
+  get paletteName() {
+    return PALETTES[this.director.paletteIndex].name;
+  }
+
+  /** Manual pick: locks the scene (auto-switching and drop cuts stop) until `autoScene()`. */
   setScene(index: number) {
-    if (index === this.activeIndex || index < 0 || index >= this.scenes.length) return;
-    this.active?.dispose();
-    this.active = this.scenes[index].create();
-    this.activeIndex = index;
-    this.resize();
+    if (index < 0 || index >= this.scenes.length) return;
+    this.director.setScene(index);
+    this.show(index);
   }
 
   setSceneByName(name: string) {
     this.setScene(this.scenes.findIndex((s) => s.name === name));
   }
 
+  autoScene() {
+    this.director.unlockScene();
+  }
+
+  /** Add a scene (custom shaders). Returns its index. */
+  addScene(entry: { name: string; create: SceneFactory }) {
+    this.scenes.push(entry);
+    this.director.setSceneCount(this.scenes.length);
+    return this.scenes.length - 1;
+  }
+
+  /** Swap a scene's factory (an edited custom shader); rebuilt at once if it is showing. */
+  replaceScene(index: number, entry: { name: string; create: SceneFactory }) {
+    if (index < 0 || index >= this.scenes.length) return;
+    this.scenes[index] = entry;
+    if (index === this.activeIndex) {
+      this.active?.dispose();
+      this.active = null;
+      this.activeIndex = -1;
+    }
+  }
+
+  /** Remove a scene by index; if it is showing, fall back to the first one. */
+  removeScene(index: number) {
+    if (index < 0 || index >= this.scenes.length) return;
+    this.scenes.splice(index, 1);
+    if (index === this.activeIndex) {
+      this.active?.dispose();
+      this.active = null;
+      this.activeIndex = -1;
+    } else if (index < this.activeIndex) this.activeIndex--;
+    if (this.director.sceneIndex === index) this.director.sceneIndex = 0;
+    else if (this.director.sceneIndex > index) this.director.sceneIndex--;
+    this.director.setSceneCount(this.scenes.length);
+  }
+
+  /** The raw WebGL2 context (compile checks for custom shaders). */
+  get context(): WebGL2RenderingContext {
+    return this.gl.getContext() as WebGL2RenderingContext;
+  }
+
+  /** Render-target size in device pixels. */
+  get drawingSize() {
+    return { x: this.post.sceneTarget.width, y: this.post.sceneTarget.height };
+  }
+
   render(state: Readonly<MusicState>, dt: number) {
-    if (!this.active) return;
     dt = Math.min(dt, 0.1);
-    this.active.beatAmount = this.beatGate.update(state, dt);
+    const now = performance.now() / 1000;
+    const f = (this.frame = this.director.update(state, dt));
+    this.show(f.sceneIndex);
+    if (!this.active) return;
+
+    const key = `${f.paletteIndex}:${state.section}`;
+    if (key !== this.paletteKey) {
+      this.paletteKey = key;
+      this.palette = toneColors(PALETTES[f.paletteIndex], state.section);
+    }
+    this.active.palette = this.palette;
+    // Limiter first, so this frame's beat pulses are already softened if the flash budget is tight.
+    const blend = this.limiter.blend(now, dt);
+    this.active.beatAmount = this.beatGate.update(state, dt) * this.limiter.pulseScale() * f.beatScale;
+    this.active.flowAmount = f.intensity;
+    this.active.subdivision = f.subdivision;
+    this.active.variation = f.variation;
+    this.active.colorStep = f.colorStep;
+    this.active.inhale = f.inhale;
     this.active.update(state, dt);
+    this.gl.setRenderTarget(this.post.sceneTarget);
     this.gl.render(this.active.scene, this.active.camera);
+
+    // Deliberate flashes ask the limiter first: the drop hit once at its start, the strobe per flash.
+    if (f.dropFlash > 0 && this.lastDropFlash === 0) this.dropFlashAllowed = this.limiter.canFlash();
+    this.lastDropFlash = f.dropFlash;
+    const strobe = this.strobe.update(state, () => this.limiter.canFlash());
+    const overlay = Math.max(strobe, this.dropFlashAllowed ? f.dropFlash : 0);
+    this.dim += ((this.blackout ? 0 : 1) - this.dim) * (1 - Math.exp(-dt / BLACKOUT_TAU));
+
+    this.post.render({ overlay, overlayColor: this.white, dim: this.dim * (1 - INHALE_DIM * f.inhale), blend });
+    void this.measure(now);
   }
 
   /** Draw calls etc. of the last frame, for the debug overlay and perf checks. */
@@ -53,10 +159,27 @@ export class Renderer {
     return { calls: this.gl.info.render.calls, triangles: this.gl.info.render.triangles };
   }
 
+  private show(index: number) {
+    if (index === this.activeIndex || index < 0 || index >= this.scenes.length) return;
+    this.active?.dispose();
+    this.active = this.scenes[index].create();
+    this.activeIndex = index;
+    this.resize();
+  }
+
+  private async measure(time: number) {
+    const m = await this.post.readMeasure();
+    if (!m) return;
+    this.limiter.measure(m.pixels, time);
+    this.post.release(m.pixels);
+  }
+
   private resize() {
     const w = window.innerWidth;
     const h = window.innerHeight;
     this.gl.setSize(w, h);
+    const size = this.gl.getDrawingBufferSize(new THREE.Vector2());
+    this.post?.setSize(size.x, size.y);
     this.active?.resize(w, h);
   }
 }

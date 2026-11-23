@@ -4,16 +4,15 @@ export function toggleFullscreen() {
   else void document.documentElement.requestFullscreen();
 }
 
-/** In full-screen, hide the cursor and UI after a few idle seconds; show them again on mouse move. */
-export function autoHideUi(idleMs = 2500) {
-  let timer = 0;
-  const show = () => {
-    document.body.classList.remove('idle');
-    clearTimeout(timer);
-    timer = window.setTimeout(() => {
-      if (document.fullscreenElement) document.body.classList.add('idle');
-    }, idleMs);
-  };
-  window.addEventListener('mousemove', show);
-  document.addEventListener('fullscreenchange', show);
+/**
+ * Show/hide the controls, debug overlay and cursor (H). Toggle only: nothing pops back on mouse move,
+ * so the output stays clean on a projector. Shows a short hint when hiding.
+ */
+export function toggleUi(hidden = !document.body.classList.contains('ui-hidden')) {
+  document.body.classList.toggle('ui-hidden', hidden);
+  const hint = document.getElementById('hint');
+  if (!hint) return;
+  hint.hidden = !hidden;
+  hint.classList.remove('fade');
+  if (hidden) requestAnimationFrame(() => requestAnimationFrame(() => hint.classList.add('fade')));
 }

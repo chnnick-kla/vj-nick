@@ -11,7 +11,12 @@ The goal is EDM-style visuals (strobes, moving shapes, colors) that follow the b
 
 **Decisions made:** web app (WebGL + Web Audio), and audio comes in from a mic or line-in (mixer booth/record out into an audio interface). rekordbox sync comes later as an optional add-on.
 
-Project lives in `/Users/nick.chen/Klaviyo/SideProject`. Status: Phases 1-2 done; beat confidence and beat gate (Phase 3) started early.
+Project lives in `/Users/nick.chen/Klaviyo/SideProject`. Status: Phases 1-3 done (Phase 3 built 2026-11-18, not yet reviewed by a fresh agent). Real-track findings (2026-11-19, `test-tracks/same-la.wav`, 135 BPM):
+- The clean file finds the main build and drop (drop at 78.45 s matches the user's mark).
+- The first half of the 16-bar build reads as breakdown.
+- There is probably a false "drop" at 23 s.
+- Beat confidence stays at 0-45% through the drop, so the beat gate mutes beat visuals and the strobe there.
+- A live mic run stayed calm throughout. Small speakers (simulated 250 Hz high-pass) don't reproduce the sub band, and the detector needs it.
 
 ## Architecture
 ```
@@ -65,7 +70,35 @@ Use rolling windows of about 2-8 seconds over the band energies:
 - **Breakdown**: overall energy stays low for several bars and there's no kick.
 - Use hysteresis and a minimum time per section so the state doesn't flicker between sections.
 
-How the visuals use it: during a buildup, `buildProgress` speeds up the tunnel, tightens the strobe rate, fades the colors toward white, and adds shake. On the drop, the scene cuts on the downbeat, a full flash fires, palette and scene change, and the visuals go to maximum intensity.
+**Pace (2026-11-23):** the user said the visuals switched too much outside drops. The cause was fixed clocks: shapes changed polygon every bar and layout every 4 bars, both scenes stepped colour every bar, and the palette changed every 4 bars. The director now owns the pace and sends cues (`variation`, `colorStep`):
+- Layout changes on each drop, every 8 bars inside a drop and every 16 bars in calm. It never changes in a build or breakdown.
+- Colour steps every bar in drops and builds, every 4 bars otherwise.
+- The palette changes every 16 bars. A section change only brings a new palette if the old section lasted at least 4 bars.
+- The scene changes every 32 bars of calm. Drops still cut.
+
+How the visuals use it: during a buildup, `buildProgress` speeds up the tunnel, fades the colors toward white, and adds shake. On the drop, the scene cuts on the downbeat, palette and scene change, and the visuals go to maximum intensity.
+
+### Build anatomy (research 2026-11-23) and what it drives
+How producers build to a drop, from production guides and one music-theory paper (sources below):
+- **Phrase lengths.** Builds sit on 8- or 16-bar phrases (sometimes 4 or 32). The drop lands on the next phrase line. Smith (MTO 27.2) puts the typical rise at "about seven measures" plus the break.
+- **The snare roll doubles in halving stages.** It goes from quarters to 8ths to 16ths to 32nds. Each stage is half as long as the one before. 8 bars: 4 bars of quarters, 2 of 8ths, 1 of 16ths, 1 of 32nds. 16 bars ("Be Strong", Elite Force): 8, 4, 2, 2. The tempo stays the same; the roll only sounds faster.
+- **Continuous processes.** Risers, white-noise sweeps, pitch slides and a high-pass filter that opens over 4-8 bars. The lows are removed so they hit harder when they return.
+- **The break.** Just before the drop, the energy falls off a cliff for 1 beat, 2 beats or 1 bar (rarely 3). The gap often holds a vocal cue or a single snare hit. "Fake drops" end the break with more build instead of the drop.
+- **Build vs breakdown.** A build keeps the drums articulating the beat (snare, hats, claps). A breakdown drops them and drifts.
+
+What the app does with it:
+- **`expectedDrop`** (detector). The build start is the kick's exit, corrected for the slow EMA's lag (tau * ln(level before / level now)), then snapped to a beat. The detector expects the drop at start + 8 bars. Past that line plus 1 bar of grace, it expects 16, then 32. It remembers the length of the last build that dropped, because songs repeat their structure. On Same LA (16 bars) the prediction is one beat early, because the track drops its kick on beat 4 before the phrase line. On synthetic tracks it is exact.
+- **`rollRate`** (detector). The roll stage (1/2/4/8 hits per beat) comes from the time left to `expectedDrop`, not from hearing the hits. Counting onsets per beat worked on synthetic tracks but read 3-6 per beat all through Same LA's build (vocals, hats, risers). `buildProgress` now reaches 1 at the expected drop. It is rate-limited after 0.3, so a build that is labelled late catches up over about 2 bars and does not jump.
+- **`gap`** (detector). In a build at least 2 bars long, a gap is set when the fast RMS (50 ms) stays 12 dB below the build's 1 s RMS for a quarter beat, or when the input is digital silence. The gap ends when the sound returns, whether that is the drop or a fake. It is tested with 1-, 2- and 4-beat breaks, clean and through the laptop-mic simulation.
+- **Visuals.** The roll's grid drives *motion* only, never brightness: 8 hits per beat at 135 BPM is 18 Hz. Shapes steps its rotation once per roll hit, using half-size steps at 32nds. The tunnel gets a speed surge per hit at the first three stages, and the 32nds are a continuous rush.
+- **The "inhale".** On a gap the output dims 60% in about 0.1 s, shapes pulls its rings in and stops rotating, and the tunnel coasts almost to a stop. On a fake drop it eases back over about 0.25 s.
+- **The drop out of a break.** The inhale snaps back to full and the scene cuts. That release is the hit, so there is no white flash on top: the break already used a transition from the flash budget.
+- **Pre-drop quiet.** For the last 2 s before `expectedDrop`, and during a gap, beat-locked brightness pulses fade out. This empties the flash limiter's 1 s window and lets it recover, so the drop gets a fresh budget. It matches the producers' rule of removing elements before the drop so it lands harder.
+- **Flash fixes found on the way.**
+  - The tunnel's 18 Hz random sparkle on its large outer panels was a flicker hazard, and it peaked in builds. It is now a smooth twinkle per panel under 2 Hz.
+  - The depth patterns (checker, fine rings, ring glow) fade toward their average once each pixel would see them alternate faster than 3-6 Hz.
+  - The limiter's latency prediction read the lum and red transitions of one red-palette change as a 0 ms gap. That predicted about 60 transitions and damped the output for about 1 s. The prediction is now per kind, only for a sustained flicker that is still running.
+- **Still open.** In the demo story the tunnel stays partly damped through the last bars of a build (the busy build wash), but its drop is now clean. The roll stage is predicted, not heard, so a track that rolls on a different layout shows the standard ladder.
 
 ## Build phases
 1. **Audio core**: input picker, analyzer worklet, debug overlay showing spectrum, beat ticks and BPM. Test with an audio file before using the mic.
@@ -74,15 +107,26 @@ How the visuals use it: during a buildup, `buildProgress` speeds up the tunnel, 
    - **Low-confidence behavior** (started early, `src/visuals/beatGate.ts`): beat flashes and punches use **beat confidence**, a fast per-beat score (are onsets landing on the predicted beats, vs the 8th/16th positions around them). It reacts within ~3 beats, unlike the 8 s tempo confidence, which is ~0 through builds and lags 4-8 s after a drop. Below ~40% beat confidence, beat-synced effects fade out (in ~0.15 s) and scenes run on energy and spectrum only. Above ~70% they are fully on.
    - **Strobe gate**: the strobe fires only when beat confidence is about 75% or more, in addition to the 3 flashes/s cap.
    - **Output-wide flash limiter** (`flashLimiter.ts`): WCAG 2.3.1 counts any large swing in brightness as a flash, not only strobe events. A flash is a pair of opposite changes of >= 10% relative luminance where the darker state is below 0.8; red flashes (to/from saturated red) count separately. Limit: no more than 3 of either in any 1 s window, unless the changing area is under ~25% of the screen. On a projector, treat the full screen as the field of view. Measure on a downsampled copy of the final frame (mean luminance + fraction of pixels changed). When the limit would be hit, damp the output (hold brightness, slow the cut). This also covers beat pulses, palette cuts, scene cuts and user shaders. Source: https://www.w3.org/WAI/WCAG22/Understanding/three-flashes-or-below-threshold.html
+   - **As built (2026-11-18)**: `sections.ts` runs in the worklet next to the beat tracker and uses the sub band (20-60 Hz) for kick/sub presence, plus high band and flux for the build rise. Kickless = sub < 50% of its groove level (through a laptop mic the sub only falls ~3x). A drop = the kick returns after a build of >= 2 bars, with a 2x sub jump within a beat. It snaps to the nearest predicted beat and re-anchors the bar count (`downbeatIndex`). Builds are labelled ~2-4 bars in. Until then the previous label holds, and `buildProgress` counts from when the kick left. A very noisy mic (200 Hz high-pass, heavy noise) buries the kick: the detector then stays calm and never invents a drop.
+   - **Flash limiter as built**: final frame -> two 8x8 box downsamples -> async readback -> per-pixel transition counter. Damping comes in tiers. From 3 transitions/s the scenes' beat pulses are softened (through `beatAmount`) and the strobe and drop flash are refused. From 6 transitions (or a fast rate, because the readback is ~2 frames late) the whole output is low-passed (tau 0.8 s). Unit tests check the closed loop with their own WCAG counter.
    - **Don't overdo the strobe** (user feedback): full-screen strobe is for drops only, not every beat. At most one short burst per drop (about 1-2 bars), then normal beat pulses. Per-beat flashes in scenes stay soft (no full-white frames). Builds use rising brightness and shake, not strobing. A strobe on/off toggle is in the controls, and strobe is off until the user turns it on.
 4. **Polish and controls**: more scenes, post FX, control panel, tap tempo and manual override, pop-out output window, saved settings (localStorage).
    - **Manual override**: after tap tempo or BPM lock, the tracker keeps the tempo and only trims the beat phase. A big tap / resync-on-the-1 button (Resolume-style): club VJs mostly time from tap tempo or a sync source, and use audio for movement.
    - **Phase confidence**: done early as beat confidence (see Phase 3). Shown next to tempo confidence in the debug overlay, with a yellow trace.
-   - **Record input** (debug): save what the analyzer heard as WAV, with the marks, so real-room problems can be replayed in tests.
+   - **Record input** (debug, done 2026-11-19): R or the Record button saves what the analyzer heard (mono, after gain) as a WAV, plus a `-marks.json` with each mark's `wavTime`. Replay with `npm run analyze -- rec.wav rec-marks.json [--table]`.
    - **Web MIDI** (Chrome/Edge/Firefox): map controller pads and faders (scene, intensity, strobe, blackout, tap). Read **MIDI clock** (0xF8, 24 per beat; start/stop) as another tempo source.
    - **Layers**: 2 layers with blend modes (add, screen, multiply) and opacity. Scene cuts quantized to the next beat or bar.
    - **Butterchurn scene** (MilkDrop presets in WebGL, MIT): optional scene fed from our audio, for instant variety. Check its maintenance and WebGL2 needs first. https://github.com/jberg/butterchurn
 5. **Custom visuals**: users bring their own shaders; the built-in scenes stay the default.
+   - **Status (2026-11-23): step 1 done (Shadertoy paste/drop).**
+     - **Use it:** open the panel with **Custom…** or **C**. Paste an Image shader, or drop a `.glsl`/`.frag`/`.txt` file anywhere on the page, then press **Add scene** (Cmd/Ctrl+Enter). The shader becomes scene 3, 4, … (pick it with the number keys) and joins auto rotation.
+     - **Errors:** compile errors are listed by user line; click one to select that line. A `#line 1` before the user code makes the driver count lines from the user's own source.
+     - **Saving:** shaders are kept in localStorage (`src/visuals/custom/library.ts`) and come back on reload. They can be edited, saved again or removed.
+     - **Sound texture:** `iChannel0` is filled from a main-thread AnalyserNode (fftSize 2048, first 512 bins = 0 to ~12 kHz, plus 512 waveform samples). It follows Shadertoy's layout; I still need to check it against Shadertoy itself with a known shader.
+     - **Output:** Shadertoy output is display-referred, so the wrapper converts it to linear.
+     - **Files:** `src/visuals/custom/{shadertoy,customScene,library}.ts`, `src/ui/customPanel.ts`, `src/ui/pointer.ts` (iMouse).
+     - **Tests:** `tests/unit/shadertoy.test.ts` and `tests/e2e/custom.spec.ts`. The e2e test checks that the FFT reaches the shader, that error lines are right, that typing in the editor doesn't fire shortcuts, and that a shader survives a reload.
+     - **Not done yet:** multi-pass buffers, iChannel1-3 textures (black for now), the resolution scale for heavy shaders, director tags, IndexedDB packs, and ISF.
    - **Shadertoy-style GLSL first**: paste a `mainImage(out vec4, in vec2)` shader, or drop a `.glsl`/`.frag` file. We supply `iTime`, `iTimeDelta`, `iFrame`, `iResolution`, `iMouse`, and `iChannel0` as Shadertoy's sound texture (512x2: row 0 FFT, row 1 waveform; layout from community docs, verify). It compiles into a ShaderMaterial on the existing full-screen quad and becomes one more `VisualScene`. Compile errors show inline. Single pass only at first; multi-pass buffers later.
    - **Our uniform contract** (documented on a help page, offered in both formats): `uBpm`, `uBeatPhase`, `uBarPhase`, `uBeatConfidence`, `uSub`, `uBass`, `uMid`, `uHigh`, `uEnergy`, `uBuildProgress`, `uSection` (0 calm, 1 build, 2 drop, 3 breakdown), `uDropPulse`, `uSpectrum`. Derived, Synesthesia-style: `uBeatPulse` (already multiplied by the beat gate, so custom scenes fade at low confidence for free), per-band hits, and `uBassTime` (a clock that runs faster when the bass is loud). Ref: https://app.synesthesia.live/docs/ssf/audio_uniforms.html
    - **Drive shaders that don't use audio**: make `iTime` run faster with energy, and add a soft beat zoom/brightness pulse as a post layer (through the beat gate). No code edits needed.
@@ -120,4 +164,5 @@ How the visuals use it: during a buildup, `buildProgress` speeds up the tunnel, 
 - beat-link (Pro DJ Link library): https://github.com/Deep-Symmetry/beat-link/wiki
 - Spectral-flux beat detection: https://dev.to/hacker_ea/real-time-beat-detection-in-web-based-dj-applications-40p3
 - VJ workflow / tool research (2026-11-18): Synesthesia audio uniforms https://app.synesthesia.live/docs/ssf/audio_uniforms.html, ISF https://github.com/mrRay/ISF_Spec, Butterchurn https://github.com/jberg/butterchurn, Carabiner https://github.com/Deep-Symmetry/carabiner, WCAG 2.3.1 https://www.w3.org/WAI/WCAG22/Understanding/three-flashes-or-below-threshold.html
+- Build anatomy (2026-11-23): J. W. Smith, "The Functions of Continuous Processes in Contemporary Electronic Dance Music", MTO 27.2 https://mtosmt.org/ojs/index.php/mto/article/view/466/154 ; EDMProd build-ups https://www.edmprod.com/ultimate-guide-build-ups/ ; Attack Magazine snare rolls https://www.attackmagazine.com/technique/tutorials/10-snare-rolls-for-the-drop/ ; MusicRadar snare-roll build-up https://www.musicradar.com/how-to/how-to-create-the-ultimate-snare-roll-build-up ; MusicRadar drop recipes https://www.musicradar.com/how-to/8-classic-recipes-for-a-perfect-drop
 - Three.js audio-reactive particles: https://tympanus.net/codrops/2023/12/19/creating-audio-reactive-visuals-with-dynamic-particles-in-three-js/

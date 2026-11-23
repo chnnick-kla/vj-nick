@@ -153,7 +153,7 @@ export class BeatTracker {
 
   state(): BeatState {
     if (this.bpm === 0) {
-      return { bpm: 0, confidence: this.confidence, beatConfidence: 0, beatPhase: 0, barPhase: 0, beatIndex: -1, lastBeatTime: 0 };
+      return { bpm: 0, confidence: this.confidence, beatConfidence: 0, beatPhase: 0, barPhase: 0, beatIndex: -1, lastBeatTime: 0, kickPresence: this.kickPresence };
     }
     const period = 60 / this.bpm;
     const beatPhase = Math.min(0.999, Math.max(0, (this.now - this.lastBeat) / period));
@@ -166,6 +166,7 @@ export class BeatTracker {
       barPhase: (beatInBar + beatPhase) / 4,
       beatIndex: this.beatIndex,
       lastBeatTime: this.lastBeat,
+      kickPresence: this.kickPresence,
     };
   }
 
