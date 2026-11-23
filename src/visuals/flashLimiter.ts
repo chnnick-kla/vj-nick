@@ -67,6 +67,12 @@ class TransitionTracker {
 
   constructor(private readonly kind: 'lum' | 'red') {}
 
+  /** Take this frame as the reference without counting anything (output owned by the strobe). */
+  rebase(values: Float32Array) {
+    if (!this.ref || this.ref.length !== values.length) this.ref = values.slice();
+    else this.ref.set(values);
+  }
+
   /** Returns a transition if this frame completes one. */
   push(values: Float32Array, time: number): Transition | null {
     if (!this.ref || this.ref.length !== values.length) {
@@ -122,6 +128,8 @@ export class FlashLimiter {
   private damping = 0;
   private pulse = 1;
   private dampedUntil = -Infinity;
+  /** While the strobe owns the output: frames only rebase the trackers (see hold). */
+  private heldUntil = -Infinity;
   private now = 0;
 
   /** `rgba` is width*height*4 values; bytes (0..255) when `scale` is 255. */
@@ -136,6 +144,12 @@ export class FlashLimiter {
       const r = rgba[4 * i] / scale, g = rgba[4 * i + 1] / scale, b = rgba[4 * i + 2] / scale;
       this.lumBuf[i] = relativeLuminance(r, g, b);
       this.redBuf[i] = redValue(r, g, b);
+    }
+    if (time < this.heldUntil) {
+      this.lum.rebase(this.lumBuf);
+      this.red.rebase(this.redBuf);
+      this.prune();
+      return;
     }
     for (const [tracker, buf] of [[this.lum, this.lumBuf], [this.red, this.redBuf]] as const) {
       const prevDir = tracker.lastDir;
@@ -155,6 +169,11 @@ export class FlashLimiter {
   blend(now: number, dt: number): number {
     this.now = Math.max(this.now, now);
     this.prune();
+    if (now < this.heldUntil) {
+      // The strobe owns the output and counts its own flashes exactly; a low-pass would smear the blinks.
+      this.damping = 0;
+      return 1;
+    }
     const load = this.load();
     const target = now < this.dampedUntil || load + this.expected() >= DAMP_AT ? 1 : 0;
     // Engage at once; release slowly so the catch-up isn't itself a flash.
@@ -163,6 +182,33 @@ export class FlashLimiter {
     this.pulse = pulseTarget < this.pulse ? pulseTarget : Math.min(pulseTarget, this.pulse + dt / PULSE_RECOVER_SECONDS);
     const tau = DAMP_TAU * this.damping;
     return tau <= 1e-4 ? 1 : 1 - Math.exp(-dt / tau);
+  }
+
+  /**
+   * The strobe takes over the output until `until`: measured frames only move the reference, and no
+   * damping is applied. Frames requested before the hold are still counted. Pair with `inject`.
+   */
+  hold(until: number) {
+    this.heldUntil = Math.max(this.heldUntil, until);
+  }
+
+  /** Add transitions the output showed while held (the strobe's blinks), so the 1 s window stays honest. */
+  inject(list: readonly { time: number; dir: 1 | -1 }[]) {
+    for (const t of list) {
+      const prev = this.lum.lastDir;
+      this.transitions.push({ time: t.time, dir: t.dir, kind: 'lum' });
+      if (prev !== 0 && t.dir !== prev) this.reversals.lum.push(t.time);
+      this.lum.lastDir = t.dir;
+    }
+    this.transitions.sort((a, b) => a.time - b.time);
+    this.reversals.lum.sort((a, b) => a - b);
+    this.prune();
+  }
+
+  /** Times of the transitions in the window (for the strobe's exact count). */
+  recentTimes(): number[] {
+    this.prune();
+    return this.transitions.map((t) => t.time);
   }
 
   /** 0..1 scale for scenes' beat-locked pulses (multiply into beatAmount). Updated by `blend`. */

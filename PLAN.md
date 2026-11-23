@@ -110,6 +110,13 @@ What the app does with it:
    - **As built (2026-11-18)**: `sections.ts` runs in the worklet next to the beat tracker and uses the sub band (20-60 Hz) for kick/sub presence, plus high band and flux for the build rise. Kickless = sub < 50% of its groove level (through a laptop mic the sub only falls ~3x). A drop = the kick returns after a build of >= 2 bars, with a 2x sub jump within a beat. It snaps to the nearest predicted beat and re-anchors the bar count (`downbeatIndex`). Builds are labelled ~2-4 bars in. Until then the previous label holds, and `buildProgress` counts from when the kick left. A very noisy mic (200 Hz high-pass, heavy noise) buries the kick: the detector then stays calm and never invents a drop.
    - **Flash limiter as built**: final frame -> two 8x8 box downsamples -> async readback -> per-pixel transition counter. Damping comes in tiers. From 3 transitions/s the scenes' beat pulses are softened (through `beatAmount`) and the strobe and drop flash are refused. From 6 transitions (or a fast rate, because the readback is ~2 frames late) the whole output is low-passed (tau 0.8 s). Unit tests check the closed loop with their own WCAG counter.
    - **Don't overdo the strobe** (user feedback): full-screen strobe is for drops only, not every beat. At most one short burst per drop (about 1-2 bars), then normal beat pulses. Per-beat flashes in scenes stay soft (no full-white frames). Builds use rising brightness and shake, not strobing. A strobe on/off toggle is in the controls, and strobe is off until the user turns it on.
+   - **Strobe v2 (2026-11-23).** The user found the first version weak. A trace showed only 1 or 2 of its 8 tries fired: the limiter refused the rest. On real tracks the 75% beat-confidence gate meant it never fired.
+     - **Now:** on a drop it blinks on each beat of the first bar (4 blinks) in the palette's brightest colour, mixed 35% toward white. Between blinks the scene drops to 8%; after the bar it comes back.
+     - **Gate:** beat confidence >= 75%, OR the drop landed within 1.5 beats of `expectedDrop` (confidence lags right after a drop).
+     - **Safety is exact, not heuristic.** The strobe counts its own transitions plus the ones already measured on the output. A blink is skipped if it would put more than 6 transitions (3 flashes) in any 1 s window. The scene goes dark only when the first blink ends, so that blink's "off" doubles as the scene going dark, and all 4 blinks fit at 120-174 BPM. The burst starts only if the first blink fits and the limiter isn't damping. That way the strobe owns the output from its first frame.
+     - **Limiter hold.** During the burst the limiter is on hold: frames only rebase its reference and there is no low-pass. Afterwards the strobe injects the burst's transitions into the limiter's window.
+     - **No drop flash during a burst:** the strobe is the hit.
+     - **Fix found on the way:** the composite applied the scene dim to the overlay as well, so every blink after the first came out at 7% brightness. `post.ts` now has a separate `uSceneDim`.
 4. **Polish and controls**: more scenes, post FX, control panel, tap tempo and manual override, pop-out output window, saved settings (localStorage).
    - **Manual override**: after tap tempo or BPM lock, the tracker keeps the tempo and only trims the beat phase. A big tap / resync-on-the-1 button (Resolume-style): club VJs mostly time from tap tempo or a sync source, and use audio for movement.
    - **Phase confidence**: done early as beat confidence (see Phase 3). Shown next to tempo confidence in the debug overlay, with a yellow trace.
@@ -140,6 +147,30 @@ What the app does with it:
    - Ableton Link through the same helper (browsers can't do UDP multicast): Carabiner (GPL-2, runs as a separate program) → WebSocket. https://github.com/Deep-Symmetry/carabiner
    - Video out to other VJ software: document the OBS browser-source route (Syphon on Mac, NDI via plugin); an Electron wrapper later if needed.
    - Avoid AGPL/GPL libraries in the app bundle (hydra-synth, essentia.js, aubio).
+
+## Drop detection on real tracks: SSME evaluation (in progress, 2026-11-23)
+- **Data:** SSME (TU Delft, https://osf.io/eydxk/). 402 CC-licensed EDM tracks, MP3 included, with expert drop/build/break labels in whole seconds (about ±2 s).
+  - It lives in `datasets/ssme/` (gitignored, ~1.9 GB).
+  - The labels only cover events that listeners commented on, so precision is understated. Recall is the number to trust.
+- **Tools:**
+  - `npm run eval -- --split dev|test|all [--list]` scores the detector. The split is by hash of the track ID: tune on dev, and touch test only at the end.
+  - `npx tsx scripts/diagnose-ssme.ts [--timeline]` explains each miss.
+  - `scripts/lib/mat.ts` reads the `.mat` label files; `afconvert` makes the WAVs.
+- **Baseline (dev, 207 tracks, 212 drops):** recall 27% at ±3 s, 14% at ±1 s.
+- **Why drops are missed (154 misses):**
+  - 100: the kick and sub cut out before the drop, but the detector labelled that stretch "breakdown" (pads and vocals keep the highs from rising 1.7x), and drops were only allowed out of "build".
+  - 27: found but more than 3 s off, mostly 13-15 s (8 bars) early. The build has a kick in it, and its kick-in was taken as the drop.
+  - 18: no low-end cut at all. 5: only the bass dips.
+  - The timelines also show many builds that keep the kick or bass and cut it only for the last beat to bar before the drop.
+- **Experiment 1 (worth keeping): allow a drop out of a breakdown at least 4 bars long** when the sub comes back with the 2x jump. Dev recall 27% -> 40% at ±3 s, precision steady at ~17% (2 bars: 46% recall but far more detections; 8 bars: 30%).
+- **Experiment 2 (unfinished): a short-gap route.** The sub falls near zero for 1 beat to 2 bars, then slams back = drop. The first version never fired: the fast gap envelope recovers before the kick-back test (`lowFast > 0.6 x lowRef`) passes. Fix written but not yet run: stay armed for 1 beat after the sound comes back.
+- **The experiment code is in `datasets/ssme/drop-experiments.patch`.** It uses `process.env` switches, which crash the browser worklet: turn them into constants before shipping.
+- **Next:**
+  1. Run experiment 2 with the fix.
+  2. Check `KICK_BACK_RATIO` against the 30 s peak reference. A drop quieter than the loudest earlier section may never count as "kick back".
+  3. Reject the early mid-build kick-ins.
+  4. Re-run the unit tests (synthetic tracks plus Same LA).
+  5. Then score the held-out test split once.
 
 ## Testing approach (agreed 2026-11-18)
 - **Pure analysis code**: write `beat.ts` / `sections.ts` / `strobe.ts` as plain TS functions over PCM frames or spectra, with no DOM or Web Audio inside them, so they run in Node.

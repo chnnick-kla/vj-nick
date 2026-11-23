@@ -1,46 +1,142 @@
 import type { MusicState } from '../state/musicState.ts';
 
-/** Hard photosensitive cap: never more than this many strobe flashes in any 1 s window. */
+/** Hard photosensitive cap (WCAG 2.3.1): never more than this many flashes in any 1 s window. */
 export const MAX_FLASHES_PER_SECOND = 3;
-/** The strobe fires only when beat confidence is at least this. */
+/** A flash is two transitions (up, down), so the 1 s window holds at most this many. */
+const MAX_TRANSITIONS = 2 * MAX_FLASHES_PER_SECOND;
+/** The strobe fires on a drop at this beat confidence, or when the drop landed where it was predicted. */
 export const STROBE_MIN_BEAT_CONFIDENCE = 0.75;
-/** One burst per drop, inside this many bars from the drop's downbeat. */
-export const BURST_BARS = 2;
-/** How long each flash stays on (s). */
+/** One blink per beat for this many beats from the drop's downbeat (one bar). */
+export const BURST_BEATS = 4;
+/** How long each blink stays on (s): ~3 frames at 60 fps. */
 export const FLASH_ON_SECONDS = 0.05;
+/** Scene brightness between blinks. Low enough that the scene itself can't make a 10% luminance change. */
+export const STROBE_BASE = 0.08;
+/** A drop within this many beats of the predicted one counts as predicted. */
+const PREDICTED_BEATS = 1.5;
+/** Transitions are counted in a window this long, ending at a blink's own "off" transition. */
+const WINDOW_SECONDS = 1;
+
+/** What the strobe needs from the flash limiter. */
+export interface StrobeGate {
+  /** The limiter isn't damping right now (the strobe counts the recent transitions itself). */
+  canStart(): boolean;
+  /** Times of transitions the output already had (measured), newest last. */
+  recent(): readonly number[];
+}
+
+export interface Transition {
+  time: number;
+  dir: 1 | -1;
+}
+
+export interface StrobeFrame {
+  /** 0 or 1: the blink overlay (in `color`). */
+  overlay: number;
+  /** Scene brightness multiplier: STROBE_BASE during a burst, else 1. */
+  scene: number;
+  /** A burst is running (the strobe owns the output: no drop flash, the limiter is on hold). */
+  active: boolean;
+  /** Set on the frame a burst starts: when it will end. */
+  started: number | null;
+  /** Set on the frame a burst ends: the transitions it made, for the limiter's window. */
+  finished: Transition[] | null;
+}
 
 /**
- * Drop-only strobe (PLAN.md Phase 3, plus user feedback: "don't overdo the strobe").
- * Off until the user turns it on. When on, it fires one flash per beat for the first BURST_BARS bars
- * of each drop, only while beat confidence >= 75%, at most 3 flashes in any second, and only when
- * the output flash limiter has headroom. Pure: returns the white overlay amount for this frame.
+ * Drop-only strobe (PLAN.md Phase 3 + the user's "sparing, drop-only" rule). Off until the user turns it on.
+ *
+ * On a drop: the scene drops to near-black and blinks on each beat of the first bar (4 blinks) in the
+ * palette's brightest colour, then the scene comes back. It fires when beat confidence is >= 75%, or when
+ * the drop landed where the detector predicted it (confidence lags right after a drop). It starts only if
+ * the flash limiter is quiet, and each blink is skipped if it would make more than 3 flashes (6
+ * transitions) in any 1 s, counting what the output already showed. The strobe owns the output during
+ * the burst, so this count is exact; the limiter is put on hold and gets the burst's transitions after.
  */
 export class Strobe {
   enabled = false;
-  /** Flash onset times, for the rate cap and tests. */
+  /** Blink onset times (for tests and the debug overlay). */
   readonly flashes: number[] = [];
-  private prevPhase = 1;
+  /** Own transitions (kept across bursts for the window). */
+  private readonly own: Transition[] = [];
+  private lastDrop = -1;
+  private lastExpected = -1;
+  private burst: {
+    start: number; end: number; period: number; next: number; prior: readonly number[]; made: Transition[];
+    /** The scene has gone dark (after the first blink, so its "off" doubles as the scene going dark). */
+    dark: boolean;
+  } | null = null;
   private onUntil = -Infinity;
 
-  /** `canFlash` is the flash limiter's go-ahead (a flash costs it two transitions). */
-  update(state: Readonly<MusicState>, canFlash: () => boolean = () => true): number {
+  update(state: Readonly<MusicState>, gate: StrobeGate): StrobeFrame {
     const now = state.time;
-    const wrapped = state.beatPhase < this.prevPhase - 0.5; // a new beat started
-    this.prevPhase = state.beatPhase;
-    while (this.flashes.length && this.flashes[0] <= now - 1) this.flashes.shift();
+    const out: StrobeFrame = { overlay: 0, scene: 1, active: false, started: null, finished: null };
+    while (this.own.length && this.own[0].time <= now - 2 * WINDOW_SECONDS) this.own.shift();
+    while (this.flashes.length && this.flashes[0] <= now - WINDOW_SECONDS) this.flashes.shift();
+    if (state.section === 'build' && state.expectedDrop >= 0) this.lastExpected = state.expectedDrop;
 
-    if (this.enabled && wrapped && this.inBurst(state) && state.beatConfidence >= STROBE_MIN_BEAT_CONFIDENCE &&
-      this.flashes.length < MAX_FLASHES_PER_SECOND && canFlash()) {
-      this.flashes.push(now);
-      this.onUntil = now + FLASH_ON_SECONDS;
+    if (state.dropTime >= 0 && state.dropTime !== this.lastDrop) {
+      this.lastDrop = state.dropTime;
+      const period = state.bpm > 0 ? 60 / state.bpm : 0;
+      const predicted = period > 0 && this.lastExpected >= 0 && Math.abs(state.dropTime - this.lastExpected) <= PREDICTED_BEATS * period;
+      this.lastExpected = -1;
+      const prior = this.enabled ? gate.recent().slice() : [];
+      // Start only if the first blink fits the budget: then the strobe owns the output from this frame
+      // (the limiter goes on hold), so the scene is never shown unwatched.
+      if (this.enabled && period > 0 && state.section === 'drop' && !this.burst &&
+        (state.beatConfidence >= STROBE_MIN_BEAT_CONFIDENCE || predicted) && gate.canStart() && this.fits(now, prior, 2)) {
+        const start = state.dropTime;
+        this.burst = { start, end: start + BURST_BEATS * period, period, next: 0, prior, made: [], dark: false };
+        out.started = this.burst.end;
+      }
     }
-    if (!this.enabled) this.onUntil = -Infinity;
-    return now < this.onUntil ? 1 : 0;
+
+    const b = this.burst;
+    if (b && (!this.enabled || now >= b.end)) {
+      // Done (or switched off): the scene comes back. Hand the burst's transitions to the limiter.
+      this.burst = null;
+      this.onUntil = -Infinity;
+      out.finished = b.made;
+      return out;
+    }
+    if (!b) return out;
+
+    out.active = true;
+    const beat = Math.floor((now - b.start) / b.period + 1e-6);
+    if (beat >= b.next && beat < BURST_BEATS) {
+      b.next = beat + 1;
+      if (this.fits(now, b.prior, 2)) {
+        this.flashes.push(now);
+        this.onUntil = now + FLASH_ON_SECONDS;
+        this.push({ time: now, dir: 1 });
+        this.push({ time: this.onUntil, dir: -1 });
+      }
+    }
+    if (!b.dark && !b.made.length && beat >= 1 && this.fits(now, b.prior, 1)) {
+      // The first blink had no room: the scene just goes dark (a transition of its own) once that fits.
+      b.dark = true;
+      this.push({ time: now, dir: -1 });
+    }
+    out.overlay = now < this.onUntil ? 1 : 0;
+    // The scene goes dark when the first blink ends: that blink's "off" is the scene going dark, so the
+    // burst costs no extra transition (and all 4 blinks fit in the 3-flashes/s budget at 120-174 BPM).
+    if (!out.overlay && b.made.length) b.dark = true;
+    out.scene = b.dark ? STROBE_BASE : 1;
+    return out;
   }
 
-  private inBurst(state: Readonly<MusicState>) {
-    if (state.section !== 'drop' || state.dropTime < 0 || state.bpm <= 0) return false;
-    const since = state.time - state.dropTime;
-    return since >= -0.05 && since < BURST_BARS * 4 * (60 / state.bpm);
+  /**
+   * Would `count` more transitions keep every 1 s window at <= 6? A blink (2) ends at now + on-time; a
+   * single transition (the scene going dark) is at now. The window that matters ends at the last one.
+   */
+  private fits(now: number, prior: readonly number[], count: number) {
+    const from = now + (count === 2 ? FLASH_ON_SECONDS : 0) - WINDOW_SECONDS;
+    const n = prior.filter((t) => t > from).length + this.own.filter((t) => t.time > from).length;
+    return n + count <= MAX_TRANSITIONS;
+  }
+
+  private push(t: Transition) {
+    this.own.push(t);
+    this.burst?.made.push(t);
   }
 }

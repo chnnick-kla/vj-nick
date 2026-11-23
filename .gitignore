@@ -5,3 +5,4 @@ tests/fixtures/*.wav
 test-results/
 playwright-report/
 .claude/settings.local.json
+datasets/

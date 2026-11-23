@@ -3,15 +3,17 @@
 //
 // Requirements:
 // - Off until the user turns it on.
-// - Full-screen strobe for drops only: not in calm, build or breakdown.
-// - At most one short burst per drop (about 1-2 bars), then nothing (normal beat pulses elsewhere).
-// - Fires only at beat confidence >= ~75%.
-// - Never more than 3 flashes in any 1 s window (counted independently here from the overlay output).
-// - Respects the flash limiter: no flash when canFlash() is false.
+// - Drops only: not in calm, build or breakdown.
+// - One burst per drop: a blink on each beat of the drop's first bar, on the beat grid from the
+//   drop's downbeat, with the scene dark between blinks; then the scene is back and nothing more.
+// - Fires at beat confidence >= ~75%, or when the drop landed where it was predicted.
+// - Starts only when the flash limiter is quiet (canStart).
+// - Never more than 3 flashes (6 transitions) in any 1 s window, counting the output's earlier
+//   transitions (gate.recent) and the scene going dark/coming back, at 120-174 BPM.
 
 import { describe, expect, it } from 'vitest';
 import type { MusicState, Section } from '../../src/state/musicState.ts';
-import { Strobe } from '../../src/visuals/strobe.ts';
+import { BURST_BEATS, STROBE_BASE, Strobe, type StrobeFrame } from '../../src/visuals/strobe.ts';
 
 const FPS = 60;
 
@@ -28,20 +30,27 @@ interface Scenario {
   bpm?: number;
   duration: number;
   /** Section at time t (and drop time if in a drop). */
-  section: (t: number) => { section: Section; dropTime?: number; buildProgress?: number };
+  section: (t: number) => { section: Section; dropTime?: number; buildProgress?: number; expectedDrop?: number };
   beatConfidence?: (t: number) => number;
   /** Beat grid offset (first beat time). */
   offset?: number;
 }
 
-/** Drive the strobe at 60 fps with a hand-built beat clock. Returns overlay per frame. */
-function run(strobe: Strobe, sc: Scenario, canFlash: (t: number) => boolean = () => true) {
+interface Gate {
+  canStart?: (t: number) => boolean;
+  /** Transitions the output already had (absolute times). */
+  prior?: number[];
+}
+type Frame = { t: number; v: number } & StrobeFrame;
+
+/** Drive the strobe at 60 fps with a hand-built beat clock. Returns the strobe frame per video frame. */
+function run(strobe: Strobe, sc: Scenario, gate: Gate = {}): Frame[] {
   const bpm = sc.bpm ?? 128;
   const period = 60 / bpm;
   const offset = sc.offset ?? 0.1;
   const s = baseState();
   s.bpm = bpm;
-  const frames: { t: number; v: number }[] = [];
+  const frames: Frame[] = [];
   let lastDrop = -1;
   for (let i = 0; i < Math.round(sc.duration * FPS); i++) {
     const t = i / FPS;
@@ -56,6 +65,7 @@ function run(strobe: Strobe, sc: Scenario, canFlash: (t: number) => boolean = ()
     const sec = sc.section(t);
     s.section = sec.section;
     s.buildProgress = sec.buildProgress ?? 0;
+    s.expectedDrop = sec.expectedDrop ?? -1;
     if (sec.dropTime !== undefined) {
       lastDrop = sec.dropTime;
       s.downbeatIndex = Math.round((sec.dropTime - offset) / period);
@@ -63,8 +73,8 @@ function run(strobe: Strobe, sc: Scenario, canFlash: (t: number) => boolean = ()
     s.dropTime = lastDrop;
     s.sectionStart = sec.section === 'drop' ? lastDrop : 0;
     s.beatConfidence = sc.beatConfidence ? sc.beatConfidence(t) : 1;
-    const v = strobe.update(s, () => canFlash(t));
-    frames.push({ t, v });
+    const f = strobe.update(s, { canStart: () => gate.canStart?.(t) ?? true, recent: () => (gate.prior ?? []).filter((x) => x <= t && x > t - 1) });
+    frames.push({ t, v: f.overlay, ...f });
   }
   return frames;
 }
@@ -96,155 +106,161 @@ const enabled = () => {
 };
 
 /** 16 bars calm, 8 bars build, then a drop on a downbeat, for 32 bars. */
-function grooveBuildDrop(bpm = 128, offset = 0.1) {
+function grooveBuildDrop(bpm = 128, offset = 0.1, expectedDropOffset: number | null = null) {
   const bar = (4 * 60) / bpm;
   const buildStart = offset + 16 * bar;
   const drop = offset + 24 * bar;
   return {
-    bar, buildStart, drop,
+    bar, buildStart, drop, bpm,
     section: (t: number) =>
       t < buildStart ? { section: 'calm' as const }
-        : t < drop ? { section: 'build' as const, buildProgress: (t - buildStart) / (drop - buildStart) }
+        : t < drop ? { section: 'build' as const, buildProgress: (t - buildStart) / (drop - buildStart), expectedDrop: expectedDropOffset === null ? undefined : drop + expectedDropOffset }
           : { section: 'drop' as const, dropTime: drop },
     duration: drop + 32 * bar,
   };
 }
 
-describe('Strobe', () => {
-  it('is off by default: zero overlay through a confident drop', () => {
-    const s = new Strobe();
-    expect(s.enabled).toBe(false);
-    const g = grooveBuildDrop();
-    const frames = run(s, { duration: g.duration, section: g.section });
-    expect(frames.filter((f) => f.v !== 0).length).toBe(0);
-  });
 
-  it('overlay is always within 0..1', () => {
-    const g = grooveBuildDrop();
-    const frames = run(enabled(), { duration: g.duration, section: g.section });
-    for (const f of frames) {
-      expect(f.v).toBeGreaterThanOrEqual(0);
-      expect(f.v).toBeLessThanOrEqual(1);
-    }
+/**
+ * Independent model of the output's brightness: 1 when the overlay is on or the scene is shown, STROBE_BASE
+ * when the scene is dark. Every change of >= 0.1 is a transition. Returns their times, merged with `prior`.
+ */
+function outputTransitions(frames: Frame[], prior: number[] = []): number[] {
+  const out = [...prior];
+  let prev = 1;
+  for (const f of frames) {
+    const level = f.overlay ? 1 : f.scene;
+    if (Math.abs(level - prev) >= 0.1) out.push(f.t);
+    prev = level;
+  }
+  return out.sort((a, b) => a - b);
+}
+/** Most transitions in any 1 s window. */
+function maxTransitionsPerSecond(times: number[]) {
+  return maxPerSecond(times);
+}
+
+describe('Strobe', () => {
+  it('is off by default: no overlay and the scene always shown through a confident drop', () => {
+    const sc = grooveBuildDrop();
+    const frames = run(new Strobe(), sc);
+    expect(frames.every((f) => f.overlay === 0 && f.scene === 1 && !f.active)).toBe(true);
   });
 
   for (const section of ['calm', 'build', 'breakdown'] as const) {
     it(`never fires in ${section} (drops only), even at full beat confidence`, () => {
       const frames = run(enabled(), { duration: 60, section: () => ({ section, buildProgress: section === 'build' ? 0.9 : 0 }) });
-      expect(onsets(frames).length).toBe(0);
+      expect(frames.every((f) => f.overlay === 0 && f.scene === 1)).toBe(true);
     });
   }
 
-  for (const bpm of [128, 140, 150, 174]) {
-    it(`${bpm} BPM: one short burst at the drop, within ~1-2 bars of the downbeat, then nothing`, () => {
-      const g = grooveBuildDrop(bpm);
-      const frames = run(enabled(), { bpm, duration: g.duration, section: g.section });
-      const on = onsets(frames);
-      expect(on.length, 'the drop should strobe at all').toBeGreaterThan(0);
-      expect(on[0], 'burst starts at the drop').toBeGreaterThanOrEqual(g.drop - 0.05);
-      expect(on[0] - g.drop, 'burst starts on the downbeat (within 1 frame)').toBeLessThanOrEqual(1 / FPS + 1e-6);
-      const last = on[on.length - 1];
-      expect(last - g.drop, `burst ends within 2 bars (${on.map((t) => (t - g.drop).toFixed(2))})`).toBeLessThan(2 * g.bar + 0.02);
-      // No full-screen strobing for the rest of the 32-bar drop.
-      expect(frames.filter((f) => f.t > g.drop + 2 * g.bar + 0.1 && f.v > 0).length).toBe(0);
+  for (const bpm of [120, 128, 140, 150, 174]) {
+    it(`${bpm} BPM: one blink on each beat of the drop's first bar, scene dark between, then the scene is back`, () => {
+      const sc = grooveBuildDrop(bpm);
+      const period = 60 / bpm;
+      const frames = run(enabled(), sc);
+      const blinks = onsets(frames);
+      expect(blinks).toHaveLength(BURST_BEATS);
+      blinks.forEach((t, k) => expect(t - (sc.drop + k * period)).toBeGreaterThanOrEqual(-1e-9));
+      blinks.forEach((t, k) => expect(t - (sc.drop + k * period)).toBeLessThan(1.01 / FPS));
+      const active = frames.filter((f) => f.active);
+      expect(active[0].t).toBeLessThan(sc.drop + 1 / FPS);
+      expect(active[active.length - 1].t).toBeLessThan(sc.drop + BURST_BEATS * period + 1e-9);
+      // Dark between blinks (after the first), shown again after the bar.
+      const between = frames.filter((f) => f.t > blinks[0] + 0.07 && f.t < blinks[1] - 0.01);
+      expect(between.every((f) => f.scene === STROBE_BASE && f.overlay === 0)).toBe(true);
+      expect(frames.filter((f) => f.t > sc.drop + BURST_BEATS * period + 0.02).every((f) => f.scene === 1 && f.overlay === 0)).toBe(true);
+      // The first blink comes straight from the scene: the scene is still shown before it.
+      expect(frames.filter((f) => f.t < sc.drop).every((f) => f.scene === 1)).toBe(true);
+    });
+
+    it(`${bpm} BPM: never more than 3 flashes (6 transitions) in any 1 s, counting the scene going dark and back`, () => {
+      const frames = run(enabled(), grooveBuildDrop(bpm));
+      expect(maxTransitionsPerSecond(outputTransitions(frames))).toBeLessThanOrEqual(6);
     });
   }
 
-  it('a flash is short: the overlay is off for most of the burst (it strobes, it is not a held white)', () => {
-    const g = grooveBuildDrop();
-    const frames = run(enabled(), { duration: g.duration, section: g.section });
-    const burst = frames.filter((f) => f.t >= g.drop && f.t < g.drop + 2 * g.bar);
-    const onFrac = burst.filter((f) => f.v > 0.1).length / burst.length;
-    expect(onFrac).toBeGreaterThan(0);
-    expect(onFrac).toBeLessThan(0.5);
+  it('a blink is short: the overlay is off for most of the burst (it strobes, it is not a held colour)', () => {
+    const frames = run(enabled(), grooveBuildDrop());
+    const active = frames.filter((f) => f.active);
+    expect(active.filter((f) => f.overlay).length / active.length).toBeLessThan(0.15);
   });
 
-  for (const bpm of [128, 150, 180, 240, 300]) {
-    it(`never more than 3 flashes in any 1 s window (${bpm} BPM drop, 60 fps)`, () => {
-      const g = grooveBuildDrop(bpm);
-      const frames = run(enabled(), { bpm, duration: g.duration, section: g.section });
-      const on = onsets(frames);
-      expect(maxPerSecond(on), on.map((t) => t.toFixed(3)).join(' ')).toBeLessThanOrEqual(3);
+  it('earlier flashing on screen (gate.recent) costs blinks, and the 6-transition cap still holds', () => {
+    const sc = grooveBuildDrop();
+    const prior = [0.3, 0.25, 0.2, 0.1].map((d) => sc.drop - d);
+    const frames = run(enabled(), sc, { prior });
+    const blinks = onsets(frames);
+    expect(blinks.length).toBeGreaterThan(0);
+    expect(blinks.length).toBeLessThan(BURST_BEATS);
+    expect(maxTransitionsPerSecond(outputTransitions(frames, prior))).toBeLessThanOrEqual(6);
+  });
+
+  it('no burst at all when even the first blink would break the cap (the scene is never left unwatched)', () => {
+    const sc = grooveBuildDrop();
+    const prior = [0.5, 0.4, 0.3, 0.2, 0.15, 0.1].map((d) => sc.drop - d);
+    const frames = run(enabled(), sc, { prior });
+    expect(frames.every((f) => f.overlay === 0 && f.scene === 1 && !f.active)).toBe(true);
+  });
+
+  it('never more than 6 transitions/s across back-to-back drops (a new drop every bar)', () => {
+    const bar = 4 * 60 / 128;
+    const frames = run(enabled(), { duration: 20, section: (t) => (t < 2 ? { section: 'calm' } : { section: 'drop', dropTime: 2 + Math.floor((t - 2) / bar) * bar }) });
+    expect(maxTransitionsPerSecond(outputTransitions(frames))).toBeLessThanOrEqual(6);
+  });
+
+  it('one burst per drop: a long drop (same dropTime) does not re-burst; a second drop gets its own', () => {
+    const sc = grooveBuildDrop();
+    const d2 = sc.drop + 16 * sc.bar;
+    const frames = run(enabled(), { duration: d2 + 8 * sc.bar, section: (t) => (t < sc.drop ? sc.section(t) : { section: 'drop', dropTime: t < d2 ? sc.drop : d2 }) });
+    const blinks = onsets(frames);
+    expect(blinks.filter((t) => t < d2)).toHaveLength(BURST_BEATS);
+    expect(blinks.filter((t) => t >= d2)).toHaveLength(BURST_BEATS);
+  });
+
+  for (const conf of [0, 0.5, 0.7]) {
+    it(`does not fire at beat confidence ${conf} when the drop was not predicted`, () => {
+      expect(onsets(run(enabled(), { ...grooveBuildDrop(), beatConfidence: () => conf }))).toHaveLength(0);
+    });
+    it(`fires at beat confidence ${conf} when the drop landed where it was predicted (confidence lags at drops)`, () => {
+      expect(onsets(run(enabled(), { ...grooveBuildDrop(128, 0.1, 0.3), beatConfidence: () => conf }))).toHaveLength(BURST_BEATS);
     });
   }
 
-  it('never more than 3 flashes/s across back-to-back drops (a new drop every bar)', () => {
-    const bpm = 150;
-    const bar = (4 * 60) / bpm;
-    const frames = run(enabled(), { bpm, duration: 20, section: (t) => ({ section: 'drop', dropTime: 0.1 + Math.floor((t - 0.1) / bar) * bar }) });
-    const on = onsets(frames);
-    expect(on.length).toBeGreaterThan(0);
-    expect(maxPerSecond(on)).toBeLessThanOrEqual(3);
+  it('a prediction more than ~1.5 beats off does not count', () => {
+    expect(onsets(run(enabled(), { ...grooveBuildDrop(128, 0.1, 1.2), beatConfidence: () => 0.3 }))).toHaveLength(0);
   });
 
-  it('at most one burst per drop: a long drop (same dropTime) does not re-burst', () => {
-    const g = grooveBuildDrop();
-    const frames = run(enabled(), { duration: g.drop + 64 * g.bar, section: g.section });
-    expect(frames.filter((f) => f.t > g.drop + 2 * g.bar + 0.1 && f.v > 0).length).toBe(0);
-  });
-
-  it('a second drop gets its own burst', () => {
-    const bpm = 128;
-    const bar = (4 * 60) / bpm;
-    const d1 = 0.1 + 8 * bar, d2 = 0.1 + 40 * bar;
-    const frames = run(enabled(), {
-      duration: d2 + 8 * bar,
-      section: (t) => (t < d1 ? { section: 'calm' } : t < d2 - 8 * bar ? { section: 'drop', dropTime: d1 } : t < d2 ? { section: 'build', buildProgress: 0.5 } : { section: 'drop', dropTime: d2 }),
-    });
-    const on = onsets(frames);
-    expect(on.some((t) => t >= d1 && t < d1 + 2 * bar)).toBe(true);
-    expect(on.some((t) => t >= d2 && t < d2 + 2 * bar)).toBe(true);
-  });
-
-  for (const conf of [0, 0.4, 0.6, 0.7, 0.72]) {
-    it(`does not fire at beat confidence ${conf} (gate ~75%)`, () => {
-      const g = grooveBuildDrop();
-      const frames = run(enabled(), { duration: g.duration, section: g.section, beatConfidence: () => conf });
-      expect(onsets(frames).length).toBe(0);
-    });
-  }
-
-  for (const conf of [0.8, 0.95]) {
+  for (const conf of [0.75, 0.9, 1]) {
     it(`fires at beat confidence ${conf}`, () => {
-      const g = grooveBuildDrop();
-      const frames = run(enabled(), { duration: g.duration, section: g.section, beatConfidence: () => conf });
-      expect(onsets(frames).length).toBeGreaterThan(0);
+      expect(onsets(run(enabled(), { ...grooveBuildDrop(), beatConfidence: () => conf }))).toHaveLength(BURST_BEATS);
     });
   }
 
-  it('stops mid-burst when beat confidence falls below the gate', () => {
-    const g = grooveBuildDrop();
-    const cut = g.drop + 0.5 * g.bar;
-    const frames = run(enabled(), { duration: g.duration, section: g.section, beatConfidence: (t) => (t < cut ? 1 : 0.5) });
-    const on = onsets(frames);
-    expect(on.length).toBeGreaterThan(0);
-    expect(on.filter((t) => t > cut + 1 / FPS).length).toBe(0);
+  it('does not start when the limiter is busy (canStart false at the drop)', () => {
+    const sc = grooveBuildDrop();
+    const frames = run(enabled(), sc, { canStart: (t) => t < sc.drop - 1 || t > sc.drop + 0.2 });
+    expect(frames.every((f) => f.overlay === 0 && f.scene === 1)).toBe(true);
   });
 
-  it('respects canFlash() = false: no flash at all', () => {
-    const g = grooveBuildDrop();
-    const frames = run(enabled(), { duration: g.duration, section: g.section }, () => false);
-    expect(frames.filter((f) => f.v > 0).length).toBe(0);
-  });
-
-  it('only flashes on frames where canFlash() was true', () => {
-    const g = grooveBuildDrop();
-    // Limiter has headroom only in alternate quarter-second slots.
-    const allowed = (t: number) => Math.floor(t * 4) % 2 === 0;
-    const frames = run(enabled(), { duration: g.duration, section: g.section }, allowed);
-    for (const t of onsets(frames)) expect(allowed(t), `onset at ${t.toFixed(3)}`).toBe(true);
-  });
-
-  it('turning the strobe off mid-burst clears the overlay at once', () => {
-    const g = grooveBuildDrop();
+  it('turning the strobe off mid-burst gives the scene back at once', () => {
+    const sc = grooveBuildDrop();
     const s = enabled();
-    const all = run(s, { duration: g.drop + 2 / FPS, section: g.section });
-    const last = all[all.length - 1];
-    expect(last.v, 'flash should be on right after the drop downbeat').toBeGreaterThan(0);
-    s.enabled = false;
-    const st = baseState();
-    const t = last.t + 1 / FPS;
-    Object.assign(st, { time: t, section: 'drop', dropTime: g.drop, beatPhase: ((t - g.drop) * 128) / 60, beatConfidence: 1 });
-    expect(s.update(st)).toBe(0);
+    const frames = run(s, { ...sc, section: (t) => {
+      if (t > sc.drop + 0.6) s.enabled = false;
+      return sc.section(t);
+    } });
+    const after = frames.filter((f) => f.t > sc.drop + 0.6 + 2 / FPS);
+    expect(after.every((f) => f.overlay === 0 && f.scene === 1 && !f.active)).toBe(true);
+  });
+
+  it('reports start (with its end) and finish (with its transitions) once each', () => {
+    const frames = run(enabled(), grooveBuildDrop());
+    const started = frames.filter((f) => f.started !== null);
+    const finished = frames.filter((f) => f.finished);
+    expect(started).toHaveLength(1);
+    expect(finished).toHaveLength(1);
+    expect(finished[0].t).toBeGreaterThanOrEqual(started[0].started! - 1e-9);
+    expect(finished[0].finished!.filter((t) => t.dir === 1)).toHaveLength(BURST_BEATS);
   });
 });

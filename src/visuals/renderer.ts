@@ -34,6 +34,7 @@ export class Renderer {
   private dropFlashAllowed = false;
   private lastDropFlash = 0;
   private readonly white = new THREE.Color(1, 1, 1);
+  private readonly strobeColor = new THREE.Color(1, 1, 1);
   /** Last director output, for the debug overlay. */
   frame: DirectorFrame | null = null;
 
@@ -143,14 +144,30 @@ export class Renderer {
     this.gl.setRenderTarget(this.post.sceneTarget);
     this.gl.render(this.active.scene, this.active.camera);
 
-    // Deliberate flashes ask the limiter first: the drop hit once at its start, the strobe per flash.
-    if (f.dropFlash > 0 && this.lastDropFlash === 0) this.dropFlashAllowed = this.limiter.canFlash();
+    // The strobe runs on audio time, the limiter on performance time.
+    const toLimiter = now - state.time;
+    const s = this.strobe.update(state, {
+      canStart: () => this.limiter.stats().damping === 0,
+      recent: () => this.limiter.recentTimes().map((t) => t - toLimiter),
+    });
+    if (s.started !== null) {
+      this.limiter.hold(s.started + toLimiter + 0.05);
+      this.strobeColor.copy(brightest(this.palette)).lerp(this.white, 0.35);
+    }
+    if (s.finished) this.limiter.inject(s.finished.map((t) => ({ time: t.time + toLimiter, dir: t.dir })));
+    // The drop hit asks the limiter once at its start; during a strobe burst the strobe is the hit.
+    if (f.dropFlash > 0 && this.lastDropFlash === 0) this.dropFlashAllowed = !s.active && this.limiter.canFlash();
     this.lastDropFlash = f.dropFlash;
-    const strobe = this.strobe.update(state, () => this.limiter.canFlash());
-    const overlay = Math.max(strobe, this.dropFlashAllowed ? f.dropFlash : 0);
+    const overlay = s.active ? s.overlay : this.dropFlashAllowed ? f.dropFlash : 0;
     this.dim += ((this.blackout ? 0 : 1) - this.dim) * (1 - Math.exp(-dt / BLACKOUT_TAU));
 
-    this.post.render({ overlay, overlayColor: this.white, dim: this.dim * (1 - INHALE_DIM * f.inhale), blend });
+    this.post.render({
+      overlay,
+      overlayColor: s.active ? this.strobeColor : this.white,
+      sceneDim: (1 - INHALE_DIM * f.inhale) * s.scene,
+      dim: this.dim,
+      blend,
+    });
     void this.measure(now);
   }
 
@@ -182,4 +199,18 @@ export class Renderer {
     this.post?.setSize(size.x, size.y);
     this.active?.resize(w, h);
   }
+}
+
+/** The palette colour with the highest luminance, as a linear THREE.Color (white if none). */
+function brightest(palette: readonly Rgb[]): THREE.Color {
+  const c = new THREE.Color(1, 1, 1);
+  let best = -1;
+  for (const [r, g, b] of palette) {
+    const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if (l > best) {
+      best = l;
+      c.setRGB(r, g, b, THREE.SRGBColorSpace);
+    }
+  }
+  return c;
 }

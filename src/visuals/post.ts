@@ -15,11 +15,12 @@ uniform sampler2D uScene;
 uniform sampler2D uPrev;
 uniform vec3 uOverlayColor; // linear
 uniform float uOverlay;
-uniform float uDim;         // 0 = blackout
+uniform float uSceneDim;    // the scene only (strobe gaps, the inhale); the overlay stays full
+uniform float uDim;         // everything (0 = blackout)
 uniform float uBlend;       // 1 = new frame as is; < 1 = flash limiter damping
 void main() {
   vec3 c = texture2D(uScene, vUv).rgb;
-  c = mix(c, uOverlayColor, uOverlay) * uDim;
+  c = mix(c * uSceneDim, uOverlayColor, uOverlay) * uDim;
   vec3 p = texture2D(uPrev, vUv).rgb;
   gl_FragColor = vec4(mix(p, c, uBlend), 1.0);
 }
@@ -67,6 +68,9 @@ const linearTarget = () =>
 export interface PostFrame {
   overlay: number;
   overlayColor: THREE.Color;
+  /** Scene brightness under the overlay (strobe gaps, inhale). */
+  sceneDim: number;
+  /** Everything, overlay included (blackout). */
   dim: number;
   blend: number;
 }
@@ -89,6 +93,7 @@ export class PostChain {
     uPrev: { value: null },
     uOverlayColor: { value: new THREE.Color(1, 1, 1) },
     uOverlay: { value: 0 },
+    uSceneDim: { value: 1 },
     uDim: { value: 1 },
     uBlend: { value: 1 },
   });
@@ -120,6 +125,7 @@ export class PostChain {
     u.uPrev.value = prev.texture;
     (u.uOverlayColor.value as THREE.Color).copy(f.overlayColor);
     u.uOverlay.value = f.overlay;
+    u.uSceneDim.value = f.sceneDim;
     u.uDim.value = f.dim;
     u.uBlend.value = this.first ? 1 : f.blend;
     this.first = false;
