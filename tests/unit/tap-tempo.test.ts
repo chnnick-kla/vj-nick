@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_BPM, RESET_GAP, TapTempo } from '../../src/manual/tapTempo.ts';
+import { HINT_SNAP, MAX_BPM, RESET_GAP, TapTempo } from '../../src/manual/tapTempo.ts';
 
 /** Seeded jitter so tests are repeatable. */
 function rng(seed: number) {
@@ -144,5 +144,32 @@ describe('TapTempo', () => {
     tt.clear();
     expect(tt.grid).toBeNull();
     expect(tt.beatAt(1)).toBeNull();
+  });
+
+  it('audio hint: a tapped BPM within 3% snaps to the detected one; the taps keep the phase', () => {
+    for (let seed = 1; seed <= 20; seed++) {
+      const tt = new TapTempo();
+      tt.hint = () => 135;
+      tapAt(tt, 135, 8, 10, 0.025, seed);
+      expect(tt.grid!.bpm).toBe(135);
+      expect(tt.snapped).toBe(true);
+      expect(Math.abs(tt.grid!.anchor - 10)).toBeLessThan(0.025);
+    }
+  });
+
+  it('audio hint: half/double tempo snaps too, a far-off hint is ignored', () => {
+    const a = new TapTempo();
+    a.hint = () => 70;
+    tapAt(a, 140.5, 6);
+    expect(a.grid!.bpm).toBe(140);
+    const b = new TapTempo();
+    b.hint = () => 128;
+    tapAt(b, 128 * (1 + 2 * HINT_SNAP), 6);
+    expect(b.snapped).toBe(false);
+    expect(b.grid!.bpm).toBeCloseTo(128 * (1 + 2 * HINT_SNAP), 6);
+    const c = new TapTempo();
+    c.hint = () => 0; // tracker unsure
+    tapAt(c, 131, 4);
+    expect(c.snapped).toBe(false);
   });
 });

@@ -14,6 +14,8 @@ export const RESET_GAP = 2;
 export const MAX_TAPS = 16;
 /** A tap this far off the predicted beat (fraction of a beat) starts a new series. */
 export const OUTLIER = 0.3;
+/** A tapped BPM within this fraction of the audio hint (or its half/double) snaps to the hint. */
+export const HINT_SNAP = 0.03;
 export const MIN_BPM = 40;
 export const MAX_BPM = 240;
 
@@ -29,6 +31,14 @@ export class TapTempo {
   roundBpm = false;
   /** Bumped when a new series starts (a new "1"). */
   seriesId = 0;
+  /**
+   * The detected tempo when audio is running and the tracker is sure of it (else 0). Tapped BPMs drift: 8
+   * taps with +-25 ms of finger jitter can be 1-2% off, which is a beat of drift in half a minute. A tapped
+   * BPM within HINT_SNAP of the hint takes the hint's BPM; the taps still set the phase and the "1".
+   */
+  hint: (() => number) | null = null;
+  /** The current BPM came from the hint. */
+  snapped = false;
   /** Taps of the current series, newest last. */
   private taps: number[] = [];
   /** Beat number of each tap within the series. */
@@ -113,7 +123,18 @@ export class TapTempo {
   private fit() {
     const { slope, intercept } = lsq(this.beats, this.taps);
     let bpm = clampBpm(60 / slope);
-    if (this.roundBpm) bpm = Math.round(bpm);
+    this.snapped = false;
+    const h = this.hint?.() ?? 0;
+    if (h > 0) {
+      for (const m of [1, 2, 0.5]) {
+        if (Math.abs(bpm - h * m) / bpm <= HINT_SNAP) {
+          bpm = clampBpm(h * m);
+          this.snapped = true;
+          break;
+        }
+      }
+    }
+    if (this.roundBpm && !this.snapped) bpm = Math.round(bpm);
     const period = 60 / bpm;
     // With the slope fixed (clamped or rounded), the best intercept is the mean residual.
     let anchor = intercept;

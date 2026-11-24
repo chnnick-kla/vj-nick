@@ -28,12 +28,16 @@ export class ManualController {
   readonly deck: Deck;
   private enabledFlag = false;
 
+  /** The audio tracker's tempo when it is confident (else 0): taps snap to it (TapTempo.hint). */
+  audioBpm = 0;
+
   constructor(
     private readonly renderer: Renderer,
     /** Number of built-in scenes; scenes after them are custom shaders. */
     private readonly builtins: number,
   ) {
     this.deck = new Deck((m) => this.count(m));
+    this.performer.tempo.hint = () => this.audioBpm;
   }
 
   get enabled() {

@@ -35,9 +35,12 @@ const errorEl = $('#error');
 
 const debug = new DebugOverlay();
 const input = new AudioInput();
+/** Tempo confidence the audio tracker needs before manual taps snap to its BPM. */
+const SNAP_CONFIDENCE = 0.4;
 input.onFrame = (msg) => {
   applyFrame(msg);
   debug.onFrame(msg);
+  manual.audioBpm = msg.beat.confidence >= SNAP_CONFIDENCE ? msg.beat.bpm : 0;
 };
 input.onSourceChange = () => {
   stopRecording(); // one recording = one source, so mark times stay valid
@@ -313,6 +316,7 @@ function loop(now: number) {
     state: musicState,
     locked: manual.enabled ? manual.performer.tapped : musicState.beatConfidence >= 0.7,
     roundBpm: manual.performer.tempo.roundBpm,
+    snapped: manual.enabled && manual.performer.tempo.snapped,
     build: manual.enabled && manual.performer.building ? manual.performer.buildProgressAt(now / 1000) : -1,
     strobeActive: renderer.strobe.flashes.length > 0,
     camera: manual.enabled ? manual.cameraLabel : '',

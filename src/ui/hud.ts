@@ -8,6 +8,8 @@ export interface HudInfo {
   /** A tempo was tapped (manual); auto: the tracker's beat confidence is high. */
   locked: boolean;
   roundBpm: boolean;
+  /** The tapped BPM snapped to the audio tracker's. */
+  snapped: boolean;
   /** 0..1 while space is held (manual build), else -1. */
   build: number;
   strobeActive: boolean;
@@ -65,7 +67,7 @@ export class Hud {
   update(h: HudInfo) {
     const s = h.state;
     const beatInBar = s.bpm > 0 ? Math.floor(s.barPhase * 4) : -1;
-    const bpmText = s.bpm > 0 ? `${s.bpm.toFixed(h.roundBpm ? 0 : 1)} BPM${h.locked ? '' : '?'}` : '— BPM';
+    const bpmText = s.bpm > 0 ? `${s.bpm.toFixed(h.roundBpm ? 0 : 1)} BPM${h.locked ? '' : '?'}${h.snapped ? ' ♪' : ''}` : '— BPM';
     const flags = [s.section.toUpperCase(), h.strobeActive ? 'STROBE' : '', h.camera].filter(Boolean).join(' · ');
     const buildPct = h.build >= 0 ? Math.round(h.build * 100) : -1;
     const key = `${h.manual}|${h.label}|${bpmText}|${beatInBar}|${h.locked}|${flags}|${buildPct}`;
