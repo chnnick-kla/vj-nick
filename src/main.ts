@@ -10,6 +10,8 @@ import { download } from './ui/download.ts';
 import { CustomPanel } from './ui/customPanel.ts';
 import { toggleFullscreen, toggleUi } from './ui/output.ts';
 import { OutputWindow, toggleFullscreenIn } from './ui/popout.ts';
+import { MidiInput } from './midi/midi.ts';
+import { MidiPanel } from './ui/midiPanel.ts';
 import { trackPointer } from './ui/pointer.ts';
 import { Renderer } from './visuals/renderer.ts';
 import { fillSoundTexture } from './visuals/custom/shadertoy.ts';
@@ -290,6 +292,16 @@ function eventTime(e: Event) {
 }
 function onKeyDown(e: KeyboardEvent) {
   if (typing(e)) return;
+  // MIDI learn, step 1: this key is the one to bind (the app doesn't act on it). Esc cancels.
+  if (midi.map.learn !== 'off' && !e.repeat && !(e as { fromMidi?: boolean }).fromMidi) {
+    e.preventDefault();
+    if (e.key === 'Escape') midi.cancelLearn();
+    else {
+      midi.map.learnKeyPressed({ code: e.code, key: e.key });
+      midi.onChange();
+    }
+    return;
+  }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === 'Tab') {
     e.preventDefault();
@@ -309,6 +321,7 @@ function onKeyDown(e: KeyboardEvent) {
   // F full-screens the window it was pressed in (the pop-out on the projector, or this one).
   if (e.key === 'f' || e.key === 'F') toggleFullscreenIn(((e as UIEvent).view as Window | null)?.document ?? document);
   if (e.key === 'o' || e.key === 'O') toggleOutput();
+  if (e.key === 'k' || e.key === 'K') midi.startLearn();
   if (e.key === 'h' || e.key === 'H') cycleUi();
   if (e.key === 'r' || e.key === 'R') (recorder.active ? stopRecording() : startRecording());
   if (e.key === 'b' || e.key === 'B') setBlackout(!renderer.blackout);
@@ -334,7 +347,10 @@ function onBlur(e: Event) {
   const from = (e.target as Window | null) ?? window;
   setTimeout(() => {
     const other = from === window ? (output.isOpen ? output.win!.document : null) : document;
-    if (!other?.hasFocus()) manual.releaseAll();
+    if (!other?.hasFocus()) {
+      midi.release();
+      manual.releaseAll();
+    }
   }, 0);
 }
 window.addEventListener('keydown', onKeyDown);
@@ -345,6 +361,24 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden && !output.isOpen) manual.releaseAll();
 });
 $('#fullscreen-btn').onclick = toggleFullscreen;
+
+// MIDI (K or the MIDI button): a learned pad / button / knob acts as its key, with the MIDI event's own
+// timestamp. Pad down = keydown, pad up = keyup, so holds, live hits and the strobe all work from a pad.
+const midi = new MidiInput();
+const midiPanel = new MidiPanel(midi);
+$('#app').append(midiPanel.el);
+$<HTMLButtonElement>('#midi-btn').onclick = () => midiPanel.toggle();
+midi.onChange = () => midiPanel.render();
+midi.onAction = (a, timeStamp) => {
+  // The same handlers as the keyboard; a plain object, so its time is the MIDI event's (same clock as ours).
+  const e = {
+    type: a.type, code: a.code, key: a.key, timeStamp, repeat: false, fromMidi: true,
+    shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, target: null, view: null, preventDefault() {},
+  } as unknown as KeyboardEvent;
+  if (a.type === 'keydown') onKeyDown(e);
+  else onKeyUp(e);
+};
+void midi.resume();
 
 // The second view: the output on its own window (O). Closing it brings the output back here.
 const output = new OutputWindow(renderer, $('#app'), { down: onKeyDown, up: onKeyUp, blur: onBlur });
@@ -407,7 +441,7 @@ function loop(now: number) {
     snapped: manual.enabled && manual.performer.tempo.snapped,
     build: manual.enabled && manual.performer.building ? manual.performer.buildProgressAt(now / 1000) : -1,
     strobeActive: renderer.strobe.flashes.length > 0,
-    camera: manual.enabled ? manual.cameraLabel : '',
+    camera: [manual.enabled ? manual.cameraLabel : '', midiPanel.learnText].filter(Boolean).join(' · '),
   });
   debug.scene = renderer.sceneName;
   debug.gate = renderer.beatGate.value;

@@ -186,7 +186,16 @@ original plan, "As built" lists what changed while building it.
 - F full-screens the window it's pressed in; double-clicking the pop-out does too.
 - Closing the pop-out (or reloading the main window) brings the output home. A watchdog restarts the loop if the pop-out closed with a frame still pending.
 - e2e: `output.spec.ts`.
-- Not done: the pop-out doesn't remember its screen/position (the browser decides); the Window Management API could place it on the projector automatically.
+- Not planned (user, 2026-11-24): automatic placement on the projector. Drag it there once.
+
+**MIDI controller mapping (built 2026-11-24, K or the MIDI button).**
+- MIDI learn turns a pad, button or knob into a keyboard key: press K, press the key, hit the control. Note on = keydown, note off (or velocity 0) = keyup; a CC is pressed at >= 64, fired only when it crosses that line. So every keyboard behaviour works from a pad with no special cases: hold to build, release to drop, live hits, strobe, Q/W/E + 1-9, Tab, L, B.
+- Actions go through the keyboard handlers with the MIDI event's own timestamp (the same clock as performance.now), so pad timing is as tight as a key.
+- The learning press itself does nothing. Pressing another key while learn waits for the pad changes the key. Esc cancels. Channels matter, and several pads may share a key.
+- Unplugging a device, or focus leaving the app, sends keyups for held controls, so there is no stuck build.
+- Bindings live in localStorage (`drop.midi.bindings`). MIDI starts silently on load if permission was already granted; otherwise on K or the MIDI button.
+- Files: `src/midi/map.ts` (pure), `src/midi/midi.ts` (Web MIDI), `src/ui/midiPanel.ts`. Tests: `tests/unit/midi-map.test.ts`, `tests/e2e/midi.spec.ts` (fake controller).
+- Ideas not built: MIDI clock (0xF8) as a tempo source, faders for continuous values (intensity, gain), pad LEDs showing the mode.
 
 **Decisions (user, 2026-11-23):**
 - **Tab** switches between Auto and Manual. Manual is the default. Auto (the current detector + director) stays available.

@@ -62,3 +62,14 @@ body.hud-hidden #hud { display: none; }
 #preview { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: contain; background: #000; }
 /* The controls must always be clickable, even where the debug overlay reaches under them. */
 #controls { z-index: 2; }
+#midi { position: fixed; right: 12px; top: 60px; z-index: 2; width: min(420px, calc(100vw - 24px)); max-height: calc(100vh - 80px);
+  overflow: auto; display: flex; flex-direction: column; gap: 8px; background: rgba(10, 10, 14, 0.92); padding: 10px;
+  border-radius: 8px; font-size: 13px; box-sizing: border-box; }
+#midi h2 { margin: 0; font-size: 14px; letter-spacing: 0.1em; }
+#midi .help { margin: 0; color: #999; }
+#midi .row { display: flex; gap: 8px; flex-wrap: wrap; }
+#midi ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font: 12px ui-monospace, monospace; }
+#midi li { display: flex; justify-content: space-between; gap: 8px; }
+#midi li.empty { color: #777; }
+#midi button[aria-pressed="true"] { background: #f5a; color: #000; }
+body.ui-hidden #midi { display: none; }
