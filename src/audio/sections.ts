@@ -16,6 +16,8 @@ export interface SectionState {
    * director counts bars and phrases from here.
    */
   downbeatIndex: number;
+  /** How the last drop was found: out of a build, out of a breakdown, or after a short pre-drop gap. */
+  dropVia: '' | 'build' | 'breakdown' | 'gap';
   /**
    * Snare-roll stage of the build, as hits per beat (1, 2, 4, 8 = quarters to 32nds); 0 outside builds
    * and during a pre-drop break. Predicted from the phrase position, not heard: producers lay rolls out
@@ -73,6 +75,36 @@ const DROP_MIN_BUILD_BARS = 2;
 /** How far back to look for the sub level before a kick-out, and the most lag we correct for. */
 const LOW_HISTORY_SECONDS = 1;
 const MAX_LAG_SECONDS = 1.5;
+// Drop routes and gates, tuned on the SSME dataset (402 CC EDM tracks with expert labels, see
+// scripts/eval-ssme.ts and PLAN.md "Drop detection on real tracks"): dev split recall 27% -> 43%,
+// held-out test 24% -> 40%, with fewer drops inside labelled builds/breaks (83 -> 61 on test).
+/** A breakdown at least this long can end in a drop (many pre-drop sections never show a 1.7x rise in the highs). */
+const BREAKDOWN_DROP_MIN_BARS = 4;
+/**
+ * Short-gap route: many builds keep the kick or bass and cut it only for the last beat to bar. The fast
+ * sub envelope falls under SHORT_GAP_RATIO of the groove reference for SHORT_GAP_MIN_BEATS..MAX_BARS,
+ * then the kick slams back.
+ */
+const SHORT_GAP_SECONDS = 0.08;
+const SHORT_GAP_RATIO = 0.06;
+const SHORT_GAP_MIN_BEATS = 1;
+const SHORT_GAP_MAX_BARS = 2;
+/** ...only if the low end was already pulled back going into the gap (a fill interrupts a full groove). */
+const SHORT_GAP_PRE_RATIO = 0.5;
+/** ...and not within this many bars of the last drop (drops are phrases apart; fills come every few bars). */
+const SHORT_GAP_MIN_BARS_BETWEEN = 16;
+/** ...and not if another gap started within this many bars before it (that is the groove). */
+const SHORT_GAP_RECUR_BARS = 2.25;
+/** A drop inside a drop section only this far in. */
+const DROP_RETRIGGER_BARS = 4;
+/**
+ * Every route: the returning kick's raw sub peak must reach this fraction of the track's loudest kicks so
+ * far. Real drops bring the bass back at full weight (median 0.9 of the track's level); mid-build kick-ins
+ * and fills come back weak (median 0.3).
+ */
+const DROP_MIN_STRENGTH = 0.45;
+/** Half-life of the "loudest so far" references (s): long enough to span a track, short enough for a DJ set. */
+const TRACK_REF_HALF_LIFE = 90;
 /** Build lengths in bars (EDM builds sit on 8/16/32-bar phrases; most run 8 or 16). */
 const BUILD_LENGTHS = [8, 16, 32];
 /** A drop may land this late after its predicted phrase line before we expect the next one. */
@@ -101,6 +133,12 @@ export class SectionDetector {
   private lowFast = 0;
   private lowSlow = 0;
   private lowRef = 0;
+  /** Long memory of the loudest groove (slow sub level): a drop must come back near it. */
+  private trackRef = 0;
+  /** Raw sub level of the last few frames (kick peaks), and a long decaying peak of it. */
+  private subRecent: number[] = [];
+  /** Long decaying peak of the slow sub level (full-groove level of this track). */
+  private trackSlowRef = 0;
   private hi = 0;
   private flux = 0;
   private hiMin = Infinity;
@@ -109,6 +147,14 @@ export class SectionDetector {
   private lowKicklessMean = 0;
   private kicklessFrames = 0;
   private kicklessSince = -1;
+  /** Short-gap route: fast sub envelope, when it fell to near zero, and the sub level before that. */
+  private lowGap = 0;
+  private lowGapSince = -1;
+  /** When the sound came back up after the gap (the kick-back test lags the fast envelope). */
+  private lowGapEnd = -1;
+  /** Start of the previous short gap (pass or fail). */
+  private lastGapAt = -1;
+  private lowBeforeGap = 0;
   /** Recent slow sub levels (ring, 1 s) and the estimated true kick-out time of this kickless run. */
   private lowHist: Float32Array;
   private lowHistPos = 0;
@@ -116,6 +162,7 @@ export class SectionDetector {
   /** The kick came back after a build: wait up to a beat for the drop's jump. Beat state at that moment. */
   private kickBackAt = -1;
   private kickBackBeat: BeatState | null = null;
+  private kickBackVia: SectionState['dropVia'] = '';
   private rmsFast = 0;
   private rmsSlow = 0;
   private quietSince = -1;
@@ -127,7 +174,7 @@ export class SectionDetector {
   private frames = 0;
   private now = 0;
   private readonly st: SectionState = {
-    section: 'calm', buildProgress: 0, sectionStart: 0, dropTime: -1, downbeatIndex: -1, rollRate: 0, expectedDrop: -1, gap: false,
+    section: 'calm', buildProgress: 0, sectionStart: 0, dropTime: -1, downbeatIndex: -1, dropVia: '', rollRate: 0, expectedDrop: -1, gap: false,
   };
 
   constructor(private readonly frameRate: number) {
@@ -140,9 +187,14 @@ export class SectionDetector {
     const ema = (v: number, x: number, tau: number) => v + (x - v) * Math.max(1 / this.frames, 1 - Math.exp(-1 / (tau * this.frameRate)));
     this.lowFast = ema(this.lowFast, f.bands.sub, LOW_FAST_SECONDS);
     this.lowSlow = ema(this.lowSlow, f.bands.sub, LOW_SLOW_SECONDS);
+    this.lowGap = ema(this.lowGap, f.bands.sub, SHORT_GAP_SECONDS);
     this.hi = ema(this.hi, f.bands.high, EXCITE_SECONDS);
     this.flux = ema(this.flux, f.flux, EXCITE_SECONDS);
     this.lowHist[this.lowHistPos++ % this.lowHist.length] = this.lowSlow;
+    this.trackSlowRef = Math.max(this.lowSlow, this.trackSlowRef * Math.pow(0.5, 1 / (TRACK_REF_HALF_LIFE * this.frameRate)));
+    this.subRecent.push(f.bands.sub);
+    if (this.subRecent.length > Math.max(2, Math.round(0.1 * this.frameRate))) this.subRecent.shift();
+    this.trackRef = Math.max(f.bands.sub, this.trackRef * Math.pow(0.5, 1 / (TRACK_REF_HALF_LIFE * this.frameRate)));
     this.lowRef = Math.max(this.lowSlow, this.lowRef * Math.pow(0.5, 1 / (LOW_REF_HALF_LIFE * this.frameRate)));
     this.rmsFast = ema(this.rmsFast, f.rms, RMS_FAST_SECONDS);
     if (!this.st.gap) this.rmsSlow = ema(this.rmsSlow, f.rms, RMS_SLOW_SECONDS); // held through a break
@@ -180,12 +232,15 @@ export class SectionDetector {
 
     const s = this.st;
     const inSection = this.now - s.sectionStart;
+    if (this.shortGapDrop(beat, bar, kickBack, inSection)) return s;
     if (this.kicklessSince >= 0 && kickBack) {
       const builtUp = this.now - this.kicklessSince >= DROP_MIN_BUILD_BARS * bar;
-      if (s.section === 'build' && builtUp) {
+      const fromBreakdown = s.section === 'breakdown' && this.now - this.kicklessSince >= BREAKDOWN_DROP_MIN_BARS * bar;
+      if ((s.section === 'build' && builtUp) || fromBreakdown) {
         // Probably the drop: confirm the jump below (within a beat), timed from this moment.
         this.kickBackAt = this.now;
         this.kickBackBeat = { ...beat };
+        this.kickBackVia = s.section === 'build' ? 'build' : 'breakdown';
       } else if (s.section === 'breakdown' || s.section === 'build') this.enter('calm', this.now);
       this.kicklessSince = -1;
     } else if (this.kicklessSince >= 0) {
@@ -210,7 +265,7 @@ export class SectionDetector {
 
     if (this.kickBackAt >= 0) {
       if (this.lowFast > DROP_JUMP * this.lowKicklessMean) {
-        this.drop(this.kickBackBeat!, this.kickBackAt);
+        this.drop(this.kickBackBeat!, this.kickBackAt, this.kickBackVia);
         this.kickBackAt = -1;
       } else if (this.now - this.kickBackAt > bar / 4) {
         this.enter('calm', this.kickBackAt); // the kick came back without a hit
@@ -222,6 +277,46 @@ export class SectionDetector {
 
   state(): SectionState {
     return this.st;
+  }
+
+  /**
+   * The pre-drop break route: many builds keep their kick or bass and cut it only for the last beat to bar.
+   * The sub falls to near zero for SHORT_GAP_MIN_BEATS..SHORT_GAP_MAX_BARS, then slams back = a drop.
+   */
+  private shortGapDrop(beat: BeatState, bar: number, kickBack: boolean, inSection: number): boolean {
+    const beatLen = bar / 4;
+    if (this.lowGap < SHORT_GAP_RATIO * this.lowRef) {
+      if (this.lowGapSince < 0) {
+        this.lowGapSince = this.now;
+        this.lowBeforeGap = this.lowSlow;
+      }
+      this.lowGapEnd = -1;
+      return false;
+    }
+    if (this.lowGapSince < 0) return false;
+    if (this.lowGapEnd < 0) this.lowGapEnd = this.now;
+    if (!kickBack) {
+      // Armed for a beat after the sound comes back; no hit by then = not a drop.
+      if (this.now - this.lowGapEnd > beatLen) this.lowGapSince = this.lowGapEnd = -1;
+      return false;
+    }
+    const len = this.lowGapEnd - this.lowGapSince;
+    const gapAt = this.lowGapSince;
+    this.lowGapSince = this.lowGapEnd = -1;
+    // A gap that recurs every bar or two is the groove itself (half-time kicks, stabs), not a one-off break.
+    const recurring = this.lastGapAt >= 0 && gapAt - this.lastGapAt <= SHORT_GAP_RECUR_BARS * bar;
+    this.lastGapAt = gapAt;
+    const s = this.st;
+    const ok = !recurring && len >= SHORT_GAP_MIN_BEATS * beatLen && len <= SHORT_GAP_MAX_BARS * bar &&
+      (s.section !== 'drop' || inSection >= DROP_RETRIGGER_BARS * bar) &&
+      (s.dropTime < 0 || this.now - s.dropTime >= SHORT_GAP_MIN_BARS_BETWEEN * bar) &&
+      // A fill interrupts a full groove; a pre-drop break ends a stretch with the low end pulled back.
+      this.lowBeforeGap < SHORT_GAP_PRE_RATIO * this.trackSlowRef;
+    if (!ok) return false;
+    this.kicklessSince = -1;
+    this.kickBackAt = -1;
+    this.drop(beat, this.now, 'gap');
+    return true;
   }
 
   /** Expected drop and roll stage from the build's position in its phrase. */
@@ -287,7 +382,12 @@ export class SectionDetector {
   }
 
   /** Snap the drop at time `at` to the nearest predicted beat (the one just passed, or the next). */
-  private drop(beat: BeatState, at: number) {
+  private drop(beat: BeatState, at: number, via: SectionState['dropVia']) {
+    // Real drops bring the bass back at full weight; mid-build kick-ins and fills come back weak.
+    if (Math.max(...this.subRecent) < DROP_MIN_STRENGTH * this.trackRef) {
+      this.enter('calm', at);
+      return;
+    }
     let time = at;
     let index = -1;
     if (beat.bpm > 0) {
@@ -305,5 +405,6 @@ export class SectionDetector {
     this.enter('drop', time);
     this.st.dropTime = time;
     this.st.downbeatIndex = index;
+    this.st.dropVia = via;
   }
 }

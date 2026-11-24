@@ -4,8 +4,9 @@
 // - calm groove before a build is labelled calm; the build is labelled build (some detection latency
 //   allowed: build by mid-build at the latest, never drop/breakdown before the drop).
 // - Drop: labelled within ~1 beat after the true drop; dropTime snapped to the true downbeat (<= 20 ms).
-// - Breakdown (kickless, low energy): never build or drop; most of it labelled breakdown; back to calm
-//   after the kick returns.
+// - Breakdown (kickless, low energy): never build; most of it labelled breakdown. When the kick returns
+//   after a breakdown of 4+ bars it is a drop on the return's downbeat (SSME data: most kick returns after a
+//   long breakdown are labelled drops); after a short one it is calm.
 // - Hysteresis / minimum time per section: no flicker (count label changes).
 // - buildProgress rises from ~0 to ~1 during a build and never decreases inside it.
 // - Silence / noise / steady grooves: stay calm, no drop.
@@ -160,11 +161,19 @@ function breakdownSuite(label: string, key: string, track: SynthTrack, bpm: numb
   const bar = (4 * 60) / bpm;
   const { breakdownStart, kickReturn } = track.markers;
   const r = () => analyze(key, track, mic);
+  const tol = mic ? MIC_DOWNBEAT_TOL_S : CLEAN_DOWNBEAT_TOL_S;
   describe(label, () => {
-    it('never labels build or drop; dropTime stays -1', () => {
+    it('never labels build; no drop before the kick returns', () => {
       const tl = r().sectionTimeline;
-      expect(tl.filter((p) => p.section === 'build' || p.section === 'drop').length, runs(tl)).toBe(0);
-      expect(tl.every((p) => p.dropTime === -1)).toBe(true);
+      expect(tl.filter((p) => p.section === 'build').length, runs(tl)).toBe(0);
+      expect(tl.filter((p) => p.time < kickReturn && (p.section === 'drop' || p.dropTime !== -1)).length, runs(tl)).toBe(0);
+    });
+    it('the kick returning after the long breakdown is one drop, on its downbeat, found via the breakdown', () => {
+      const tl = r().sectionTimeline;
+      const drops = [...new Set(tl.map((p) => p.dropTime).filter((t) => t >= 0))];
+      expect(drops, runs(tl)).toHaveLength(1);
+      expect(Math.abs(drops[0] - kickReturn)).toBeLessThanOrEqual(tol);
+      expect(tl[tl.length - 1].dropVia).toBe('breakdown');
     });
     it('intro groove is calm', () => {
       expect(between(r(), 0, breakdownStart).filter((p) => p.section !== 'calm').length, runs(r().sectionTimeline)).toBe(0);
@@ -174,17 +183,27 @@ function breakdownSuite(label: string, key: string, track: SynthTrack, bpm: numb
       const frac = win.filter((p) => p.section === 'breakdown').length / win.length;
       expect(frac, runs(r().sectionTimeline)).toBeGreaterThanOrEqual(0.75);
     });
-    it('back to calm within 1 bar of the kick returning, and stays calm', () => {
+    it('labelled drop within 1 bar of the kick returning, and stays there', () => {
       const win = between(r(), kickReturn + bar, track.duration);
       expect(win.length).toBeGreaterThan(0);
-      expect(win.filter((p) => p.section !== 'calm').length, runs(r().sectionTimeline)).toBe(0);
+      expect(win.filter((p) => p.section !== 'drop').length, runs(r().sectionTimeline)).toBe(0);
     });
-    it('no flicker: calm -> breakdown -> calm (2 label changes)', () => {
+    it('no flicker: calm -> breakdown -> drop (2 label changes)', () => {
       const tl = r().sectionTimeline;
       expect(changes(tl), runs(tl)).toBe(2);
     });
   });
 }
+
+describe('short kickless break (3 bars): the kick returning is not a drop', () => {
+  const track = makeBreakdown({ breakdownBars: 3, seed: 9 });
+  it('no drop anywhere; calm again after the kick returns', () => {
+    const tl = analyze('bk/short', track).sectionTimeline;
+    expect(tl.filter((p) => p.section === 'drop' || p.dropTime !== -1).length, runs(tl)).toBe(0);
+    const bar = (4 * 60) / 128;
+    expect(between(analyze('bk/short', track), track.markers.kickReturn + bar, track.duration).every((p) => p.section === 'calm')).toBe(true);
+  });
+});
 
 describe('kickless breakdown', () => {
   breakdownSuite('128 BPM, seed 5', 'bk/128/5', makeBreakdown(), 128);
