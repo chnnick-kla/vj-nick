@@ -1,4 +1,6 @@
 import type { MusicState } from '../state/musicState.ts';
+import { CAMERA_FILTERS } from '../visuals/camera/filters.ts';
+import { cameraSource } from '../visuals/camera/source.ts';
 import type { Renderer } from '../visuals/renderer.ts';
 import { Deck, MODE_KEYS, type Mode } from './deck.ts';
 import { Performer } from './performer.ts';
@@ -39,6 +41,7 @@ export class ManualController {
   }
 
   setEnabled(on: boolean, autoStrobe: boolean) {
+    const was = this.enabledFlag;
     this.enabledFlag = on;
     const strobe = this.renderer.strobe;
     if (on) {
@@ -51,9 +54,15 @@ export class ManualController {
       strobe.onDrop = true;
       strobe.enabled = autoStrobe;
       this.renderer.variationOverride = null;
-      // Hand scenes back to the director, off the camera (auto never picks it).
-      if (this.sceneName() === 'camera') this.renderer.setScene(this.indexOf('shapes'));
-      this.renderer.autoScene();
+      cameraSource.stop();
+      // Leaving manual: hand scenes back to the director, off the camera (auto never picks it). Not at
+      // startup in auto, where a ?scene= lock must survive.
+      if (was) {
+        if (this.sceneName() === 'camera' || this.renderer.director.sceneIndex === this.indexOf('camera')) {
+          this.renderer.setScene(this.indexOf('shapes'));
+        }
+        this.renderer.autoScene();
+      }
     }
   }
 
@@ -139,7 +148,15 @@ export class ManualController {
   get label() {
     const d = this.deck;
     if (d.mode === 'custom') return `CUSTOM ${d.variant + 1} · ${this.renderer.scenes[this.builtins + d.variant]?.name ?? ''}`;
+    if (d.mode === 'camera') return `CAMERA ${d.variant + 1} · ${CAMERA_FILTERS[d.variant]?.name ?? ''}`;
     return `${d.mode.toUpperCase()} ${d.variant + 1}`;
+  }
+
+  /** Camera state for the HUD ('' when the camera isn't involved). */
+  get cameraLabel() {
+    const s = cameraSource.status;
+    if (s === 'off') return '';
+    return s === 'on' ? 'CAM ON' : s === 'starting' ? 'CAM…' : s === 'denied' ? 'CAM BLOCKED' : 'CAM ERROR';
   }
 
   private apply() {
@@ -151,6 +168,7 @@ export class ManualController {
       this.renderer.setScene(this.indexOf(MODE_SCENE[d.mode]));
       this.renderer.variationOverride = d.variant;
     }
+    if (d.mode === 'camera') void cameraSource.start();
   }
 
   private count(mode: Mode) {

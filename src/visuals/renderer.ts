@@ -152,6 +152,7 @@ export class Renderer {
     this.active.colorStep = f.colorStep;
     this.active.inhale = f.inhale;
     this.active.update(state, dt);
+    this.active.prerender?.(this.gl);
     this.gl.setRenderTarget(this.post.sceneTarget);
     this.gl.render(this.active.scene, this.active.camera);
 

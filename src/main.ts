@@ -5,6 +5,7 @@ import { runDemoClock } from './state/demoClock.ts';
 import { DebugOverlay } from './ui/debug.ts';
 import { Hud } from './ui/hud.ts';
 import { ManualController } from './manual/controller.ts';
+import { cameraSource } from './visuals/camera/source.ts';
 import { download } from './ui/download.ts';
 import { CustomPanel } from './ui/customPanel.ts';
 import { toggleFullscreen, toggleUi } from './ui/output.ts';
@@ -147,7 +148,7 @@ function saveRecording() {
 recordBtn.onclick = () => (recorder.active ? stopRecording() : startRecording());
 
 // Exposed for Playwright and console poking.
-(window as unknown as { __drop: unknown }).__drop = { musicState, debug, input, renderer, recorder, manual };
+(window as unknown as { __drop: unknown }).__drop = { musicState, debug, input, renderer, recorder, manual, camera: cameraSource };
 
 /** Device list; while a file plays, a selected "File: name" entry shows that instead. */
 async function refreshDevices() {
@@ -272,8 +273,10 @@ window.addEventListener('keydown', (e) => {
   if (!manual.enabled) {
     if (e.key === 's' || e.key === 'S') setStrobe(!autoStrobe);
     if (e.key === 'a' || e.key === 'A') renderer.autoScene();
+    // Number keys pick among the scenes auto can play (not the camera: that's manual mode's E).
+    const autoScenes = renderer.scenes.map((sc, i) => (sc.sections?.length === 0 ? -1 : i)).filter((i) => i >= 0);
     const n = Number(e.key);
-    if (n >= 1 && n <= renderer.scenes.length) renderer.setScene(n - 1);
+    if (n >= 1 && n <= autoScenes.length) renderer.setScene(autoScenes[n - 1]);
   }
   syncAuto();
 });
@@ -312,7 +315,7 @@ function loop(now: number) {
     roundBpm: manual.performer.tempo.roundBpm,
     build: manual.enabled && manual.performer.building ? manual.performer.buildProgressAt(now / 1000) : -1,
     strobeActive: renderer.strobe.flashes.length > 0,
-    camera: '',
+    camera: manual.enabled ? manual.cameraLabel : '',
   });
   debug.scene = renderer.sceneName;
   debug.gate = renderer.beatGate.value;

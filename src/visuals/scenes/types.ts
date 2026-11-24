@@ -34,6 +34,11 @@ export interface VisualScene {
    */
   /** dt in seconds since the previous frame (clamped to <= 0.1). */
   update(state: Readonly<MusicState>, dt: number): void;
+  /**
+   * Optional off-screen passes (feedback buffers), run after update and before the scene is drawn. The
+   * renderer sets its own render target again afterwards.
+   */
+  prerender?(gl: THREE.WebGLRenderer): void;
   resize(width: number, height: number): void;
   dispose(): void;
 }
