@@ -112,7 +112,9 @@ test.describe('manual VJ mode', () => {
     expect(s.label).toBe('SHAPES 3');
   });
 
-  test('S fires a strobe burst; mashing it stays within 3 flashes/s', async ({ page }) => {
+  test('S fires a strobe burst; with ?safe=1 mashing it stays within 3 flashes/s', async ({ page }) => {
+    await page.goto('/?safe=1');
+    await page.getByRole('button', { name: 'Visuals only' }).click();
     await tapSpace(page, 128, 4);
     await press(page, 'KeyS', 's');
     await page.waitForTimeout(1000);

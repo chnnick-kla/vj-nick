@@ -222,3 +222,52 @@ describe('live single flash', () => {
     expect(maxInWindow(blinks)).toBeLessThanOrEqual(MAX_FLASHES_PER_SECOND);
   });
 });
+
+describe('uncapped strobe (the app default; ?safe=1 caps it)', () => {
+  function uncapped() {
+    const s = manualStrobe();
+    s.capped = false;
+    return s;
+  }
+
+  it('live: every press flashes, even 15 a second and while the limiter is damping', () => {
+    const s = uncapped();
+    const st = state(143);
+    let presses = 0, flashed = 0;
+    const push = s.flashes.push.bind(s.flashes);
+    s.flashes.push = (...t: number[]) => ((flashed += t.length), push(...t));
+    for (let i = 0; i < 2 * FPS; i++) {
+      st.time = i / FPS;
+      if (i % 4 === 0) {
+        presses++;
+        s.flash();
+      }
+      s.update(st, { canStart: () => false, recent: () => [] });
+    }
+    expect(flashed).toBe(presses);
+  });
+
+  it('manual: held bursts blink on every beat even at 200 BPM, with the limiter damping', () => {
+    const s = uncapped();
+    const bpm = 200, p = 60 / bpm;
+    const { blinks } = run(s, bpm, 0, 8 * p - 0.01, (t) => {
+      if (Math.abs(t - 0.01) < 0.5 / FPS) s.trigger(true);
+    }, () => false);
+    expect(blinks.length).toBe(8);
+  });
+
+  it('hands the limiter nothing afterwards (the scene is not dimmed for the strobe)', () => {
+    const s = uncapped();
+    const st = state(128);
+    st.time = 1;
+    s.flash();
+    s.update(st, { canStart: () => true, recent: () => [] });
+    let finished: unknown = null;
+    for (let t = 1 + 1 / FPS; t < 1.5; t += 1 / FPS) {
+      st.time = t;
+      const f = s.update(st, { canStart: () => true, recent: () => [] });
+      if (f.finished) finished = f.finished;
+    }
+    expect(finished).toEqual([]);
+  });
+});

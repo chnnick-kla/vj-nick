@@ -22,6 +22,7 @@ const params = new URLSearchParams(location.search);
 const demoBpm = Number(params.get('demo')) || 0;
 const startAuto = params.get('auto') === '1' || demoBpm > 0;
 const startLive = params.get('live') === '1';
+// ?safe=1: cap the strobe at 3 flashes/s (WCAG 2.3.1) for shows that need it.
 const demoBuild = Number(params.get('build')) || 0;
 const demoStory = params.get('story') === '1';
 
@@ -106,6 +107,8 @@ function syncAuto() {
   autoBtn.setAttribute('aria-pressed', String(!renderer.director.sceneLocked));
 }
 setStrobe(params.get('strobe') === '1');
+// Strobe flash cap (3/s, photosensitive safety): off by default at the user's request; ?safe=1 restores it.
+renderer.strobe.capped = params.get('safe') === '1';
 setManual(!startAuto);
 if (startLive && manual.enabled) manual.setLive(true);
 syncMode();

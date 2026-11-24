@@ -58,6 +58,12 @@ export interface StrobeFrame {
 export class Strobe {
   enabled = false;
   /**
+   * The 3 flashes/s cap (WCAG 2.3.1, photosensitive safety). The app turns it off by default at the user's
+   * request (2026-11-24); `?safe=1` turns it back on. Uncapped, every press flashes and the strobe's own
+   * transitions are not handed to the limiter afterwards (so the scene isn't dimmed for it).
+   */
+  capped = true;
+  /**
    * Fire a burst on each drop (auto mode). The manual VJ turns this off and fires bursts with `trigger`
    * instead: the beat-confidence gate doesn't apply (the VJ is the confidence), the flash budget still does.
    */
@@ -141,7 +147,7 @@ export class Strobe {
       // Start only if the first blink fits the budget: then the strobe owns the output from this frame
       // (the limiter goes on hold), so the scene is never shown unwatched.
       if (this.enabled && this.onDrop && period > 0 && state.section === 'drop' && !this.burst &&
-        (state.beatConfidence >= STROBE_MIN_BEAT_CONFIDENCE || predicted) && gate.canStart() && this.fits(now, prior, 2)) {
+        (state.beatConfidence >= STROBE_MIN_BEAT_CONFIDENCE || predicted) && this.room(gate, now, prior)) {
         const start = state.dropTime;
         this.burst = { start, end: start + BURST_BEATS * period, period, next: 0, prior, made: [], dark: false, beats: BURST_BEATS, darken: true };
         out.started = this.burst.end;
@@ -161,7 +167,7 @@ export class Strobe {
       this.pendingStart = -1;
       const period = state.bpm > 0 ? 60 / state.bpm : 0;
       const prior = gate.recent().slice();
-      if (this.enabled && period > 0 && gate.canStart() && this.fits(now, prior, 2)) {
+      if (this.enabled && period > 0 && this.room(gate, now, prior)) {
         this.burst = { start, end: start + BURST_BEATS * period, period, next: 0, prior, made: [], dark: false, beats: BURST_BEATS, darken: true };
         out.started = this.burst.end;
       } else if (period > 0 && start + period < this.retryUntil) {
@@ -173,7 +179,9 @@ export class Strobe {
       // Live: one blink right now, on top of the scene, then straight back. No room in the budget = no flash.
       this.flashRequested = false;
       const prior = gate.recent().slice();
-      if (this.enabled && !this.burst && gate.canStart() && this.fits(now, prior, 2)) {
+      // Uncapped, a press during the last flash restarts it, so every press shows.
+      if (!this.capped && this.burst?.beats === 1) this.burst = null;
+      if (this.enabled && !this.burst && this.room(gate, now, prior)) {
         this.burst = { start: now, end: now + FLASH_ON_SECONDS + 0.02, period: 1, next: 0, prior, made: [], dark: false, beats: 1, darken: false };
         out.started = this.burst.end;
       }
@@ -184,7 +192,7 @@ export class Strobe {
       // Done (or switched off): the scene comes back. Hand the burst's transitions to the limiter.
       this.burst = null;
       this.onUntil = -Infinity;
-      out.finished = b.made;
+      out.finished = this.capped ? b.made : [];
       return out;
     }
     if (!b) return out;
@@ -193,14 +201,14 @@ export class Strobe {
     const beat = Math.floor((now - b.start) / b.period + 1e-6);
     if (beat >= b.next && beat < b.beats) {
       b.next = beat + 1;
-      if (this.fits(now, b.prior, 2)) {
+      if (!this.capped || this.fits(now, b.prior, 2)) {
         this.flashes.push(now);
         this.onUntil = now + FLASH_ON_SECONDS;
         this.push({ time: now, dir: 1 });
         this.push({ time: this.onUntil, dir: -1 });
       }
     }
-    if (b.darken && !b.dark && !b.made.length && beat >= 1 && this.fits(now, b.prior, 1)) {
+    if (b.darken && !b.dark && !b.made.length && beat >= 1 && (!this.capped || this.fits(now, b.prior, 1))) {
       // The first blink had no room: the scene just goes dark (a transition of its own) once that fits.
       b.dark = true;
       this.push({ time: now, dir: -1 });
@@ -221,6 +229,11 @@ export class Strobe {
     const from = now + (count === 2 ? FLASH_ON_SECONDS : 0) - WINDOW_SECONDS;
     const n = prior.filter((t) => t > from).length + this.own.filter((t) => t.time > from).length;
     return n + count <= MAX_TRANSITIONS;
+  }
+
+  /** May a burst start now: always when uncapped, else only with the limiter quiet and the first blink in budget. */
+  private room(gate: StrobeGate, now: number, prior: readonly number[]) {
+    return !this.capped || (gate.canStart() && this.fits(now, prior, 2));
   }
 
   private push(t: Transition) {

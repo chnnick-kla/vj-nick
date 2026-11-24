@@ -54,7 +54,31 @@ test('a press shows on the very next frame, plays out once, then rests', async (
   expect(r.beatsLater).toBe(1); // no beats of its own
 });
 
-test('S is one flash right away; mashing it stays within 3 flashes/s', async ({ page }) => {
+test('uncapped (default): every S press flashes, even 10 a second', async ({ page }) => {
+  const r = await page.evaluate(async () => {
+    const d = (window as any).__drop;
+    const strobe = d.renderer.strobe;
+    let flashes = 0;
+    const push = strobe.flashes.push.bind(strobe.flashes);
+    strobe.flashes.push = (...a: number[]) => ((flashes += a.length), push(...a));
+    const frame = () => new Promise((res) => requestAnimationFrame(res));
+    const t0 = performance.now();
+    for (let i = 0; i < 10; i++) {
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyS', key: 's', bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyS', key: 's', bubbles: true }));
+      await frame();
+      await frame();
+    }
+    return { flashes, seconds: (performance.now() - t0) / 1000 };
+  });
+  expect(r.flashes).toBe(10);
+  expect(r.seconds).toBeLessThan(1.5); // i.e. well past 3 a second
+});
+
+test('S is one flash right away; with ?safe=1 mashing it stays within 3 flashes/s', async ({ page }) => {
+  await page.goto('/?live=1&safe=1');
+  await page.getByRole('button', { name: 'Visuals only' }).click();
+  await page.waitForTimeout(300);
   const one = await page.evaluate(async () => {
     const d = (window as any).__drop;
     const frame = () => new Promise((res) => requestAnimationFrame(res));
