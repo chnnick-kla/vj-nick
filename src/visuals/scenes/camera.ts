@@ -155,9 +155,9 @@ export function createCameraScene(source: CameraSource): VisualScene {
       quad.material = copy;
     },
 
-    resize(width: number, height: number) {
+    resize(width: number, height: number, pixelRatio?: number) {
       uniforms.uAspect.value = width / Math.max(1, height);
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = pixelRatio ?? Math.min(window.devicePixelRatio || 1, 2);
       outW = Math.max(2, Math.round(width * dpr));
       outH = Math.max(2, Math.round(height * dpr));
       uniforms.uRes.value.set(outW, outH);

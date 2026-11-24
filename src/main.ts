@@ -9,6 +9,7 @@ import { cameraSource } from './visuals/camera/source.ts';
 import { download } from './ui/download.ts';
 import { CustomPanel } from './ui/customPanel.ts';
 import { toggleFullscreen, toggleUi } from './ui/output.ts';
+import { OutputWindow, toggleFullscreenIn } from './ui/popout.ts';
 import { trackPointer } from './ui/pointer.ts';
 import { Renderer } from './visuals/renderer.ts';
 import { fillSoundTexture } from './visuals/custom/shadertoy.ts';
@@ -216,7 +217,7 @@ function showApp() {
   // The performer has the HUD; the analysis overlay is for auto mode and debugging (D shows it).
   debug.el.hidden = manual.enabled;
   $('#app').append(debug.el, hud.el);
-  requestAnimationFrame(loop);
+  schedule();
 }
 let audioStarted = false;
 async function startAudio() {
@@ -281,7 +282,13 @@ function cycleUi() {
     toggleUi(false);
   }
 }
-window.addEventListener('keydown', (e) => {
+/** An event's time on this window's clock (pop-out events carry the pop-out's own time origin). */
+function eventTime(e: Event) {
+  const view = (e as UIEvent).view as Window | null;
+  const origin = view && view !== window ? view.performance.timeOrigin : performance.timeOrigin;
+  return (e.timeStamp + origin - performance.timeOrigin) / 1000;
+}
+function onKeyDown(e: KeyboardEvent) {
   if (typing(e)) return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === 'Tab') {
@@ -289,7 +296,7 @@ window.addEventListener('keydown', (e) => {
     if (!e.repeat) setManual(!manual.enabled);
     return;
   }
-  if (manual.enabled && running && manual.keyDown(e)) {
+  if (manual.enabled && running && manual.keyDown(e, eventTime(e))) {
     e.preventDefault(); // Space would scroll or press a focused button
     if (e.code === 'KeyL') syncMode();
     return;
@@ -299,7 +306,9 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'c' || e.key === 'C') customPanel.toggle();
   if (e.key === 'm' || e.key === 'M') debug.mark();
   if (e.key === 'd' || e.key === 'D') debug.el.hidden = !debug.el.hidden;
-  if (e.key === 'f' || e.key === 'F') toggleFullscreen();
+  // F full-screens the window it was pressed in (the pop-out on the projector, or this one).
+  if (e.key === 'f' || e.key === 'F') toggleFullscreenIn(((e as UIEvent).view as Window | null)?.document ?? document);
+  if (e.key === 'o' || e.key === 'O') toggleOutput();
   if (e.key === 'h' || e.key === 'H') cycleUi();
   if (e.key === 'r' || e.key === 'R') (recorder.active ? stopRecording() : startRecording());
   if (e.key === 'b' || e.key === 'B') setBlackout(!renderer.blackout);
@@ -312,21 +321,69 @@ window.addEventListener('keydown', (e) => {
     if (n >= 1 && n <= autoScenes.length) renderer.setScene(autoScenes[n - 1]);
   }
   syncAuto();
-});
-window.addEventListener('keyup', (e) => {
-  if (manual.enabled && manual.keyUp(e)) e.preventDefault();
-});
-// Keyups never arrive once focus leaves: release a held build / strobe instead of leaving it stuck.
-window.addEventListener('blur', () => manual.releaseAll());
+}
+function onKeyUp(e: KeyboardEvent) {
+  if (manual.enabled && manual.keyUp(e, eventTime(e))) e.preventDefault();
+}
+/**
+ * Keyups never arrive once focus leaves both windows: release a held build / strobe instead of leaving it
+ * stuck. Moving focus between this window and the pop-out is not leaving (checked after the focus settles).
+ */
+function onBlur(e: Event) {
+  // Which window lost focus; the only blur that isn't leaving is focus moving to the other window.
+  const from = (e.target as Window | null) ?? window;
+  setTimeout(() => {
+    const other = from === window ? (output.isOpen ? output.win!.document : null) : document;
+    if (!other?.hasFocus()) manual.releaseAll();
+  }, 0);
+}
+window.addEventListener('keydown', onKeyDown);
+window.addEventListener('keyup', onKeyUp);
+window.addEventListener('blur', onBlur);
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) manual.releaseAll();
+  // This window hidden while the pop-out shows the output (e.g. the laptop lid view) is fine.
+  if (document.hidden && !output.isOpen) manual.releaseAll();
 });
 $('#fullscreen-btn').onclick = toggleFullscreen;
 
-if (demoBpm) {
-  debug.source = `demo clock ${demoBpm} BPM`;
-  showApp();
+// The second view: the output on its own window (O). Closing it brings the output back here.
+const output = new OutputWindow(renderer, $('#app'), { down: onKeyDown, up: onKeyUp, blur: onBlur });
+const outputBtn = $<HTMLButtonElement>('#output-btn');
+output.onChange = () => {
+  outputBtn.setAttribute('aria-pressed', String(output.isOpen));
+  outputBtn.textContent = output.isOpen ? 'Close output' : 'Output window';
+  document.body.classList.toggle('popped-out', output.isOpen);
+  schedule(); // frames now come from the window that shows the output
+};
+function toggleOutput() {
+  if (output.isOpen) output.close();
+  else if (!output.open()) errorEl.textContent = 'The browser blocked the output window: allow pop-ups for this site.';
 }
+outputBtn.onclick = toggleOutput;
+// Leaving or reloading this page takes the pop-out with it (it has nothing to show on its own).
+window.addEventListener('pagehide', () => output.win?.close());
+
+
+/**
+ * Frames come from the window that shows the output: the pop-out's own refresh when it is open (so the
+ * projector is never paced by this window, which may sit behind others), else this window. A token stops
+ * a stale callback from running a second loop; a watchdog restarts the loop if the pop-out closed with a
+ * frame still pending (its callback never fires).
+ */
+let loopToken = 0;
+function schedule() {
+  if (!running) return;
+  const token = ++loopToken;
+  const host = output.isOpen ? output.win! : window;
+  host.requestAnimationFrame(() => {
+    if (token === loopToken) loop(performance.now());
+  });
+}
+setInterval(() => {
+  if (!running || performance.now() - lastFrame < 500) return;
+  if (output.win && output.win.closed) output.restore();
+  schedule();
+}, 250);
 
 let lastFrame = performance.now();
 function loop(now: number) {
@@ -359,5 +416,11 @@ function loop(now: number) {
   debug.strobe = renderer.strobe.enabled;
   debug.recording = recorder.active ? recorder.seconds : -1;
   if (!debug.el.hidden) debug.draw();
-  requestAnimationFrame(loop);
+  schedule();
+}
+
+// Last: the loop's state above must exist before the first frame is scheduled.
+if (demoBpm) {
+  debug.source = `demo clock ${demoBpm} BPM`;
+  showApp();
 }

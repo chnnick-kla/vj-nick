@@ -7,7 +7,8 @@ html, body { margin: 0; height: 100%; background: #000; color: #eee; overflow: h
 #start .secondary { background: #333; color: #eee; }
 #start .small { font-size: 13px; color: #999; }
 #start kbd, #hud kbd { font: 12px ui-monospace, monospace; border: 1px solid #555; border-radius: 3px; padding: 0 4px; }
-#controls { position: fixed; right: 12px; top: 12px; display: flex; gap: 8px; align-items: center;
+#controls { position: fixed; right: 12px; top: 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+  justify-content: flex-end; max-width: calc(100vw - 24px); box-sizing: border-box;
   background: rgba(0,0,0,.6); padding: 8px; border-radius: 8px; font-size: 13px; }
 #error { color: #f66; position: fixed; bottom: 12px; right: 12px; }
 #debug { position: fixed; left: 12px; top: 12px; font: 12px ui-monospace, monospace; }
@@ -57,3 +58,7 @@ body.ui-hidden #controls, body.ui-hidden #debug, body.ui-hidden #custom { displa
 #hud .build div { height: 100%; background: linear-gradient(90deg, #f5a, #fff); }
 #hud .keys { margin: 6px 0 0; font: 11px/1.5 ui-monospace, monospace; color: #999; white-space: pre-wrap; }
 body.hud-hidden #hud { display: none; }
+/* Output popped out: this window shows a preview of it behind the controls. */
+#preview { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: contain; background: #000; }
+/* The controls must always be clickable, even where the debug overlay reaches under them. */
+#controls { z-index: 2; }

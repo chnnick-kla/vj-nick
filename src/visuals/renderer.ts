@@ -46,8 +46,14 @@ export class Renderer {
   private readonly strobeColor = new THREE.Color(1, 1, 1);
   /** Last director output, for the debug overlay. */
   frame: DirectorFrame | null = null;
+  /** What the last frame's composite was given (tests, debug): overlay strength, scene and overall dim. */
+  readonly output = { overlay: 0, sceneDim: 1, dim: 1 };
   /** Manual VJ: the look (variation) to show, instead of the director's cue. */
   variationOverride: number | null = null;
+
+  /** The window the canvas lives in: this one, or the pop-out output window (sizes and DPR come from it). */
+  private host: Window = window;
+  private readonly onResize = () => this.resize();
 
   constructor(
     container: HTMLElement,
@@ -61,7 +67,19 @@ export class Renderer {
     container.prepend(this.canvas);
     this.post = new PostChain(this.gl);
     this.director = new Director({ sceneCount: scenes.length, sceneSections: scenes.map((e) => e.sections) });
-    window.addEventListener('resize', () => this.resize());
+    window.addEventListener('resize', this.onResize);
+    this.resize();
+  }
+
+  /**
+   * Move the canvas (and its live WebGL context) into `container` in window `win`: the pop-out output on a
+   * projector, or back home. Rendering continues without a rebuild; size and pixel ratio follow the new window.
+   */
+  moveTo(win: Window, container: HTMLElement) {
+    this.host.removeEventListener('resize', this.onResize);
+    this.host = win;
+    container.prepend(win.document.adoptNode(this.canvas));
+    win.addEventListener('resize', this.onResize);
     this.resize();
   }
 
@@ -176,13 +194,11 @@ export class Renderer {
     // Blackout hides everything except the strobe: strobing on a black screen is a classic look, so while a
     // burst or flash runs the blackout only darkens the scene and the flashes punch through.
     const sceneDim = (1 - INHALE_DIM * f.inhale) * s.scene;
-    this.post.render({
-      overlay,
-      overlayColor: s.active ? this.strobeColor : this.white,
-      sceneDim: s.active ? sceneDim * this.dim : sceneDim,
-      dim: s.active ? 1 : this.dim,
-      blend,
-    });
+    const out = this.output;
+    out.overlay = overlay;
+    out.sceneDim = s.active ? sceneDim * this.dim : sceneDim;
+    out.dim = s.active ? 1 : this.dim;
+    this.post.render({ overlay, overlayColor: s.active ? this.strobeColor : this.white, sceneDim: out.sceneDim, dim: out.dim, blend });
     void this.measure(now);
   }
 
@@ -211,12 +227,14 @@ export class Renderer {
   }
 
   private resize() {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
+    const w = Math.max(1, this.host.innerWidth);
+    const h = Math.max(1, this.host.innerHeight);
+    const dpr = Math.min(this.host.devicePixelRatio || 1, 2);
+    if (dpr !== this.gl.getPixelRatio()) this.gl.setPixelRatio(dpr);
     this.gl.setSize(w, h);
     const size = this.gl.getDrawingBufferSize(new THREE.Vector2());
     this.post?.setSize(size.x, size.y);
-    this.active?.resize(w, h);
+    this.active?.resize(w, h, dpr);
   }
 }
 

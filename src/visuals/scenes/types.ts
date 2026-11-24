@@ -39,7 +39,8 @@ export interface VisualScene {
    * renderer sets its own render target again afterwards.
    */
   prerender?(gl: THREE.WebGLRenderer): void;
-  resize(width: number, height: number): void;
+  /** CSS size of the output, and its pixel ratio (the output may be on another screen than this window). */
+  resize(width: number, height: number, pixelRatio?: number): void;
   dispose(): void;
 }
 

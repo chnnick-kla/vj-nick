@@ -21,7 +21,7 @@ export interface HudInfo {
 const KEYS = `SPACE tap = tempo (LIVE: each press = a hit) · hold = build · release = drop
 Q shapes · W tunnel · E camera · T custom · again / 1-9 = look
 S strobe (LIVE: one flash) · [ ] nudge beat · - = BPM · 0 whole BPM · ⌫ clear tempo
-L live on/off · B blackout · F fullscreen · H hide UI · / keys · TAB auto/manual`;
+L live on/off · B blackout · O output window · F fullscreen · H hide UI · / keys · TAB auto/manual`;
 
 /**
  * The performer's corner readout (PLAN.md Phase 7): mode, look, BPM with a 4-dot bar counter, build bar,

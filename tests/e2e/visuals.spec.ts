@@ -46,7 +46,7 @@ test.describe('audio pipeline', () => {
 // Demo story at 150 BPM with the strobe on: calm 8 bars, build 8, drop 16 (strobe burst), breakdown 8.
 // One loop is 160 beats = 64 s; sample the limiter through build -> drop -> into the drop.
 test('demo story: director cuts on the drop, measured output stays <= 3 flashes/s', async ({ page, consoleErrors }, info) => {
-  await page.goto('/?demo=150&story=1&strobe=1');
+  await page.goto('/?demo=150&story=1&strobe=1&safe=1');
   await page.waitForFunction(() => (window as any).__drop.musicState.section === 'build', undefined, { timeout: 30_000 });
   const before = await page.evaluate(() => (window as any).__drop.renderer.sceneName);
   let maxFlashes = 0;

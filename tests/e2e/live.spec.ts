@@ -150,22 +150,28 @@ test('strobe works on a blacked-out screen (B, then S)', async ({ page }) => {
   await key(page, 'keydown', 'KeyB', 'b');
   await key(page, 'keyup', 'KeyB', 'b');
   await page.waitForTimeout(600);
+  // What each frame's composite was given (deterministic, unlike the readback, which can miss a 50 ms flash).
   const r = await page.evaluate(async () => {
     const d = (window as any).__drop;
     const frame = () => new Promise((res) => requestAnimationFrame(res));
-    const dark = d.renderer.limiter.meanLuminance;
+    const o = d.renderer.output;
+    const black = o.dim * Math.max(o.sceneDim, o.overlay);
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyS', key: 's', bubbles: true }));
     window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyS', key: 's', bubbles: true }));
-    let peak = 0;
-    for (let i = 0; i < 8; i++) {
+    let flash = 0, sceneDuringFlash = 1;
+    for (let i = 0; i < 6; i++) {
       await frame();
-      peak = Math.max(peak, d.renderer.limiter.meanLuminance);
+      if (o.overlay > 0) {
+        flash = Math.max(flash, o.overlay * o.dim);
+        sceneDuringFlash = Math.min(sceneDuringFlash, o.sceneDim);
+      }
     }
-    await new Promise((res) => setTimeout(res, 400));
-    return { dark, peak, after: d.renderer.limiter.meanLuminance, blackout: d.renderer.blackout };
+    await new Promise((res) => setTimeout(res, 300));
+    return { black, flash, sceneDuringFlash, after: o.dim * Math.max(o.sceneDim, o.overlay), blackout: d.renderer.blackout };
   });
   expect(r.blackout).toBe(true);
-  expect(r.dark).toBeLessThan(0.002);
-  expect(r.peak).toBeGreaterThan(0.2);
-  expect(r.after).toBeLessThan(0.002); // back to black after the flash
+  expect(r.black).toBeLessThan(0.01);
+  expect(r.flash).toBe(1); // the flash at full strength through the blackout
+  expect(r.sceneDuringFlash).toBeLessThan(0.01); // the scene stays black under it
+  expect(r.after).toBeLessThan(0.01); // and it's black again after
 });

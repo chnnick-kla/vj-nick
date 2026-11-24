@@ -88,8 +88,8 @@ export class ManualController {
   }
 
   /** Returns whether the key was used. Call only in manual mode, and not for typing in inputs. */
-  keyDown(e: KeyboardEvent): boolean {
-    const t = e.timeStamp / 1000;
+  /** `t`: the event's time on this window's performance clock (main converts pop-out events). */
+  keyDown(e: KeyboardEvent, t = e.timeStamp / 1000): boolean {
     const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
     if (e.code === 'Space') {
       if (!e.repeat) this.performer.spaceDown(t);
@@ -137,9 +137,9 @@ export class ManualController {
     return false;
   }
 
-  keyUp(e: KeyboardEvent): boolean {
+  keyUp(e: KeyboardEvent, t = e.timeStamp / 1000): boolean {
     if (e.code === 'Space') {
-      this.performer.spaceUp(e.timeStamp / 1000);
+      this.performer.spaceUp(t);
       return true;
     }
     if (e.code === 'KeyS') {

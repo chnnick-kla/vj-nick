@@ -174,7 +174,19 @@ original plan, "As built" lists what changed while building it.
 - Taps in live mode never touch the tapped tempo: L back to the clock resumes it.
 - **Safety:** fast drumming makes beat pulses that can exceed 3 flashes/s; the output-wide limiter softens them (e2e: 8 presses/s stays <= 3 measured). Motion keeps up; brightness pulses get gentler.
 
-**Next (agreed with the user): pop-out output window.** A second window (`window.open`) on the projector shows only the visuals, while the laptop window keeps the controls and HUD. Plan: the main window keeps input, performer and director and sends `musicState` plus the frame cues each frame over a `BroadcastChannel` (or a `SharedWorker`). The pop-out runs its own Renderer (scenes need a GL context per window) and follows the cues. Camera frames would need to stream across (or the camera opens in the pop-out). The flash limiter must measure the pop-out's output. Keep keyboard focus in the main window.
+**Strobe uncapped (2026-11-24, user request).** `Strobe.capped` is off in the app: every manual/live press flashes, and uncapped bursts don't feed the limiter afterwards. `?safe=1` restores the 3 flashes/s cap (for public shows: photosensitive audiences). The output-wide limiter on scene content (beat pulses, cuts) is unchanged.
+
+**Strobe through blackout (2026-11-24).** B blacks out the scene; a strobe burst or live flash still shows on top (blackout dims only the scene while the strobe runs). The drop's white hit stays hidden under blackout.
+
+**Second view: pop-out output window (built 2026-11-24, O or "Output window").**
+- The renderer's canvas, with its live WebGL context, moves into the pop-out (`Renderer.moveTo`). Its frame loop drives rendering, so the projector gets frames on its own refresh with no copy in between: the lowest-latency option.
+- Rejected alternative: a second renderer fed over BroadcastChannel. It would have to mirror every random director pick, the camera and custom shaders.
+- The main window keeps the controls and HUD, plus a preview (a `captureStream` of the canvas, 30 fps).
+- Keys work in both windows. Pop-out event times are converted to the main clock (each window has its own `timeOrigin`). Moving focus between the two windows does not count as a blur that releases holds.
+- F full-screens the window it's pressed in; double-clicking the pop-out does too.
+- Closing the pop-out (or reloading the main window) brings the output home. A watchdog restarts the loop if the pop-out closed with a frame still pending.
+- e2e: `output.spec.ts`.
+- Not done: the pop-out doesn't remember its screen/position (the browser decides); the Window Management API could place it on the projector automatically.
 
 **Decisions (user, 2026-11-23):**
 - **Tab** switches between Auto and Manual. Manual is the default. Auto (the current detector + director) stays available.
