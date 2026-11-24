@@ -145,3 +145,27 @@ test('L goes back to the beat clock (and Tab still goes to auto)', async ({ page
   await key(page, 'keydown', 'Tab', 'Tab');
   await expect(page.locator('#hud .mode')).toHaveText('AUTO');
 });
+
+test('strobe works on a blacked-out screen (B, then S)', async ({ page }) => {
+  await key(page, 'keydown', 'KeyB', 'b');
+  await key(page, 'keyup', 'KeyB', 'b');
+  await page.waitForTimeout(600);
+  const r = await page.evaluate(async () => {
+    const d = (window as any).__drop;
+    const frame = () => new Promise((res) => requestAnimationFrame(res));
+    const dark = d.renderer.limiter.meanLuminance;
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyS', key: 's', bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyS', key: 's', bubbles: true }));
+    let peak = 0;
+    for (let i = 0; i < 8; i++) {
+      await frame();
+      peak = Math.max(peak, d.renderer.limiter.meanLuminance);
+    }
+    await new Promise((res) => setTimeout(res, 400));
+    return { dark, peak, after: d.renderer.limiter.meanLuminance, blackout: d.renderer.blackout };
+  });
+  expect(r.blackout).toBe(true);
+  expect(r.dark).toBeLessThan(0.002);
+  expect(r.peak).toBeGreaterThan(0.2);
+  expect(r.after).toBeLessThan(0.002); // back to black after the flash
+});

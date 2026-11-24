@@ -173,11 +173,14 @@ export class Renderer {
     const overlay = s.active ? s.overlay : this.dropFlashAllowed ? f.dropFlash : 0;
     this.dim += ((this.blackout ? 0 : 1) - this.dim) * (1 - Math.exp(-dt / BLACKOUT_TAU));
 
+    // Blackout hides everything except the strobe: strobing on a black screen is a classic look, so while a
+    // burst or flash runs the blackout only darkens the scene and the flashes punch through.
+    const sceneDim = (1 - INHALE_DIM * f.inhale) * s.scene;
     this.post.render({
       overlay,
       overlayColor: s.active ? this.strobeColor : this.white,
-      sceneDim: (1 - INHALE_DIM * f.inhale) * s.scene,
-      dim: this.dim,
+      sceneDim: s.active ? sceneDim * this.dim : sceneDim,
+      dim: s.active ? 1 : this.dim,
       blend,
     });
     void this.measure(now);
