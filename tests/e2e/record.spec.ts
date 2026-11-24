@@ -7,8 +7,8 @@ import { expect, test } from './fixtures.ts';
 // what the analyzer heard (a replay finds 128 BPM) and the mark's wavTime must point into it.
 test('record input: WAV + marks download, replay finds the tempo', async ({ page, consoleErrors }, info) => {
   test.setTimeout(90_000);
-  await page.goto('/');
-  await page.getByRole('button', { name: 'Start audio' }).click();
+  await page.goto('/?auto=1');
+  await page.getByRole('button', { name: 'Start with audio' }).click();
   await expect(page.getByTestId('bpm')).toHaveText(/^\d+(\.\d)? BPM$/, { timeout: 20_000 });
 
   const elapsed = () => page.evaluate(() => (window as any).__drop.recorder.seconds as number);

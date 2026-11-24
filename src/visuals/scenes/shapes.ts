@@ -23,14 +23,27 @@ export interface ShapesScene extends VisualScene {
 const MAX_RINGS = 10;
 const TAU = Math.PI * 2;
 
-/** Polygon side count, one per variation. */
-const SIDES_SEQ = [6, 3, 4, 6, 3, 5, 4, 3];
-/** Arrangement, one per variation. */
+/** Arrangements. */
 const MODE_CONCENTRIC = 0; // same polygon, twist wave
 const MODE_COUNTER = 1; // alternating directions + half-sector offset (star lattice)
 const MODE_MIXED = 2; // triangle/square/hexagon per ring
 const MODE_GRID = 3; // grid of small nested polygons, ripple from centre
-const MODE_SEQ = [MODE_CONCENTRIC, MODE_COUNTER, MODE_MIXED, MODE_GRID];
+/**
+ * The looks, one per variation (the manual VJ's keys 1-9; auto steps through them in order). Neighbours
+ * differ in arrangement, so an auto step always reads as a change. (Mixed ignores the side count except
+ * for the rotation step.)
+ */
+export const SHAPES_LOOKS: readonly { mode: number; sides: number }[] = [
+  { mode: MODE_CONCENTRIC, sides: 6 },
+  { mode: MODE_COUNTER, sides: 3 },
+  { mode: MODE_MIXED, sides: 4 },
+  { mode: MODE_GRID, sides: 6 },
+  { mode: MODE_CONCENTRIC, sides: 3 },
+  { mode: MODE_COUNTER, sides: 5 },
+  { mode: MODE_GRID, sides: 3 },
+  { mode: MODE_CONCENTRIC, sides: 4 },
+  { mode: MODE_COUNTER, sides: 6 },
+];
 const MIXED_SIDES = [3, 4, 6];
 
 /** Fallback when the director hasn't set a palette (sRGB); neighbours are the two tones of a bar. */
@@ -252,8 +265,7 @@ export function createShapesScene(): ShapesScene {
       // a per-bar polygon change and 4-bar layout change made calm sections restless.
       const variation = self.variation ?? Math.floor(bar / 16);
       const look = Math.floor(variation);
-      const mode = MODE_SEQ[look % MODE_SEQ.length];
-      const barSides = SIDES_SEQ[look % SIDES_SEQ.length];
+      const { mode, sides: barSides } = SHAPES_LOOKS[((look % SHAPES_LOOKS.length) + SHAPES_LOOKS.length) % SHAPES_LOOKS.length];
       const colorIdx = self.colorStep ?? bar;
 
       // ---- stepped rotation (beatAmount) -----------------------------------------------

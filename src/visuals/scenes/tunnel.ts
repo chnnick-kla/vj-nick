@@ -42,6 +42,15 @@ uniform float uBass;      // smoothed levels * flowAmt
 uniform float uHigh;
 uniform float uBuild;     // 0..1 buildup
 uniform float uSpeed;     // depth units per second (rings passing each pixel per second)
+// The look (TUNNEL_LOOKS):
+uniform float uSides;     // cross-section: 0 = round, else an N-sided polygon
+uniform float uSegments;  // spokes around
+uniform float uTwist;     // turns of twist per depth unit
+uniform float uRingAmt;   // ring lines
+uniform float uSpokeAmt;  // spoke lines
+uniform float uPanelAmt;  // checker panels
+uniform float uStreak;    // warp-speed streaks along the spokes
+uniform float uFold;      // kaleidoscope: mirror the angle into this many wedges (0 = off)
 
 const float TAU = 6.2831853;
 
@@ -51,7 +60,6 @@ const float TAU = 6.2831853;
 float steady(float perZ) {
   return 1.0 - smoothstep(3.0, 6.0, perZ * uSpeed);
 }
-const float SEGMENTS = 12.0;
 
 vec3 srgbToLinear(vec3 c) {
   return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
@@ -72,11 +80,20 @@ float lineAt(float x, float fw, float width, float glowK, out float glow) {
 
 void main() {
   vec2 uv = (vUv - 0.5) * vec2(uAspect, 1.0) - uOffset;
-  float r = max(length(uv), 1e-3);
   float a = atan(uv.y, uv.x) / TAU;         // -0.5..0.5
+  // Kaleidoscope: mirror the angle into uFold wedges.
+  if (uFold > 0.5) a = abs(fract(a * uFold + 0.5) - 0.5) / uFold;
+  float r = max(length(uv), 1e-3);
+  // Polygon cross-section: r * cos(angle to the nearest edge normal) is constant along each edge.
+  if (uSides > 2.5) {
+    float w = TAU / uSides;
+    float th = a * TAU + uRot * TAU;
+    r = max(r * cos(mod(th, w) - 0.5 * w), 1e-3);
+  }
+  float SEGMENTS = uSegments;
 
   float z = 0.32 / r + uTravel;             // depth along the tunnel
-  float ang = a + uRot + z * 0.035;         // twist with depth
+  float ang = a + uRot + z * uTwist;        // twist with depth
 
   float ringId = floor(z);
   float s = ang * SEGMENTS;
@@ -108,7 +125,12 @@ void main() {
   // outer panels was a flicker hazard, and it peaked in builds where risers push the highs up).
   float h = hash(vec2(ringId, segId));
   float tw = 0.5 + 0.5 * sin(TAU * (uTime * (0.7 + 1.2 * h) + h * 7.0));
-  float spark = smoothstep(1.0 - 0.3 * uHigh, 1.0, tw * step(0.6, h)) * uHigh;
+  float spark = smoothstep(1.0 - 0.3 * uHigh, 1.0, tw * step(0.6, h)) * uHigh * uPanelAmt * uPanelAmt;
+
+  // --- warp streaks: dashes racing out along random spokes (a dash per 2 depth units; steady() guards it) ---
+  float hs = hash(vec2(segId, 3.7));
+  float dash = smoothstep(0.55, 1.0, fract(z * 0.5 + hs * 7.0)) * step(0.3, hs);
+  float streak = dash * seg * uStreak * mix(0.5, 1.0, steady(0.5));
 
   // --- colour ---
   vec3 cRing = mix(uColA, uColB, 0.15 + 0.15 * sin(ringId * 1.7));
@@ -117,14 +139,19 @@ void main() {
 
   // Checker panels: dim saturated fill, lit harder by bass.
   float checker = mix(0.5, mod(ringId + segId, 2.0), steady(0.5));
-  float panel = checker * (0.025 + 0.11 * uBass);
+  float panel = checker * (0.025 + 0.11 * uBass) * uPanelAmt;
+  ring *= uRingAmt;
+  ringGlow *= uRingAmt;
+  float segBase = seg * uSpokeAmt;
+  segGlow *= max(uSpokeAmt, 0.6 * uStreak);
 
   vec3 col = vec3(0.0);
   col += cPanel * panel;
   // Ring glow is wide enough to flicker the whole screen at speed; the crisp line itself is thin.
   float ringSteady = steady(1.0);
   col += cRing * (ring * (1.1 + 0.6 * uBeat) * mix(0.5, 1.0, ringSteady) + ringGlow * (0.18 + 0.35 * uBeat + 0.25 * uBass) * mix(0.35, 1.0, ringSteady));
-  col += cSeg * (seg * 0.9 + segGlow * 0.18);
+  col += cSeg * (segBase * 0.9 + segGlow * 0.18 * (1.0 - 0.7 * uStreak));
+  col += mix(cSeg, vec3(1.0), 0.4) * streak * 2.0 + cSeg * dash * segGlow * 0.5 * uStreak;
   col += mix(cRing, vec3(1.0), 0.5) * fine * 0.6;
   col += mix(cPanel, vec3(1.0), 0.6) * spark * 0.9;
   col *= detail;
@@ -151,6 +178,31 @@ void main() {
 `;
 
 const TRAVEL_WRAP = 256; // even, so ring parity/checker survives the wrap
+
+export interface TunnelLook {
+  name: string;
+  sides: number;
+  segments: number;
+  twist: number;
+  rings: number;
+  spokes: number;
+  panels: number;
+  streak: number;
+  fold: number;
+}
+const LOOK = { sides: 0, segments: 12, twist: 0.035, rings: 1, spokes: 1, panels: 1, streak: 0, fold: 0 };
+/** The looks, one per variation (manual keys 1-9; auto steps through them on the director's cue). */
+export const TUNNEL_LOOKS: readonly TunnelLook[] = [
+  { ...LOOK, name: 'classic' },
+  { ...LOOK, name: 'square', sides: 4, segments: 8, twist: 0 },
+  { ...LOOK, name: 'hex', sides: 6, segments: 6, twist: 0.02 },
+  { ...LOOK, name: 'spiral', segments: 6, twist: 0.25 },
+  { ...LOOK, name: 'rings', spokes: 0, panels: 0.5, rings: 2.2 },
+  { ...LOOK, name: 'triangle', sides: 3, segments: 6, twist: 0.06 },
+  { ...LOOK, name: 'wire', segments: 24, panels: 0 },
+  { ...LOOK, name: 'warp', segments: 40, twist: 0, rings: 0.12, spokes: 0, panels: 0, streak: 1 },
+  { ...LOOK, name: 'kaleido', fold: 6, twist: 0.1 },
+];
 /** Fallback when the director hasn't set a palette (sRGB). */
 const DEFAULT_PALETTE = toneColors(PALETTES[0], 'drop');
 
@@ -174,6 +226,14 @@ export function createTunnelScene(): TunnelScene {
     uHigh: { value: 0 },
     uBuild: { value: 0 },
     uSpeed: { value: 0 },
+    uSides: { value: 0 },
+    uSegments: { value: 12 },
+    uTwist: { value: 0.035 },
+    uRingAmt: { value: 1 },
+    uSpokeAmt: { value: 1 },
+    uPanelAmt: { value: 1 },
+    uStreak: { value: 0 },
+    uFold: { value: 0 },
   };
 
   const geometry = new THREE.PlaneGeometry(2, 2);
@@ -274,6 +334,17 @@ export function createTunnelScene(): TunnelScene {
       uniforms.uBass.value = bass * flowAmt;
       uniforms.uHigh.value = clamp01(high) * flowAmt;
       uniforms.uBuild.value = build;
+
+      const n = TUNNEL_LOOKS.length;
+      const look = TUNNEL_LOOKS[((Math.floor(self.variation ?? 0) % n) + n) % n];
+      uniforms.uSides.value = look.sides;
+      uniforms.uSegments.value = look.segments;
+      uniforms.uTwist.value = look.twist;
+      uniforms.uRingAmt.value = look.rings;
+      uniforms.uSpokeAmt.value = look.spokes;
+      uniforms.uPanelAmt.value = look.panels;
+      uniforms.uStreak.value = look.streak;
+      uniforms.uFold.value = look.fold;
     },
 
     resize(width: number, height: number) {

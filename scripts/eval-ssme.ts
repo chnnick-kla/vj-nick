@@ -26,7 +26,7 @@ export interface TrackResult {
   duration: number;
   labels: { drops: number[]; builds: [number, number][]; breaks: [number, number][] };
   /** Detected drop downbeats, and when each was reported (detector latency). */
-  drops: { time: number; reportedAt: number }[];
+  drops: { time: number; reportedAt: number; via: string; strength: number; lift: number; bassLift: number }[];
   /** Detected build segments [start, end] (label time span). */
   builds: [number, number][];
   /** Detected breakdown segments. */
@@ -69,11 +69,27 @@ function runTrack(id: string): TrackResult {
     if (start >= 0) out.push([start, pcm.length / sampleRate]);
     return out;
   };
+  // Offline features of each detection, to find what separates real drops from false ones.
+  const F = r.features;
+  const mean = (t0: number, t1: number, f: (x: (typeof F)[number]) => number) => {
+    let s = 0, n = 0;
+    for (const x of F) if (x.time >= t0 && x.time < t1) { s += f(x); n++; }
+    return n ? s / n : 0;
+  };
+  const windows: number[] = [];
+  for (let t = 0; t + 1 < pcm.length / sampleRate; t += 1) windows.push(mean(t, t + 1, (x) => x.bands.sub));
+  windows.sort((a, b) => a - b);
+  const p90 = windows[Math.floor(windows.length * 0.9)] || 1e-9;
+  const dropStats = (t: number) => ({
+    strength: mean(t + 0.2, t + 2, (x) => x.bands.sub) / p90,
+    lift: mean(t, t + 2, (x) => x.rms) / Math.max(1e-9, mean(t - 4, t - 0.5, (x) => x.rms)),
+    bassLift: mean(t, t + 2, (x) => x.bands.sub + x.bands.bass) / Math.max(1e-9, mean(t - 4, t - 0.5, (x) => x.bands.sub + x.bands.bass)),
+  });
   let lastDrop = -1;
   for (const p of r.sectionTimeline) {
     if (p.dropTime >= 0 && p.dropTime !== lastDrop) {
       lastDrop = p.dropTime;
-      drops.push({ time: p.dropTime, reportedAt: p.time });
+      drops.push({ time: p.dropTime, reportedAt: p.time, via: p.dropVia, ...dropStats(p.dropTime) });
     }
   }
   const bpms = r.bpmTimeline.map((b) => b.bpm).filter((b) => b > 0).sort((a, b) => a - b);
@@ -109,7 +125,7 @@ export function matchDrops(labels: number[], found: number[], tol = MATCH_S) {
 }
 
 export function score(results: TrackResult[], tol = MATCH_S) {
-  let labels = 0, found = 0, hits = 0;
+  let labels = 0, found = 0, hits = 0, wrong = 0;
   const errs: number[] = [];
   const lat: number[] = [];
   for (const r of results) {
@@ -118,6 +134,12 @@ export function score(results: TrackResult[], tol = MATCH_S) {
     labels += r.labels.drops.length;
     found += times.length;
     hits += m.hits.length;
+    // Definitely wrong: a detection inside a labelled build or break (1 s in from its ends, labels are coarse)
+    // and not near any labelled drop.
+    for (const f of m.falses) {
+      const inside = [...r.labels.builds, ...r.labels.breaks].some(([a, b]) => f > a + 1 && f < b - 1);
+      if (inside && !r.labels.drops.some((d) => Math.abs(d - f) < 3)) wrong++;
+    }
     for (const h of m.hits) {
       errs.push(h.found - h.label);
       const d = r.drops.find((x) => x.time === h.found)!;
@@ -127,7 +149,7 @@ export function score(results: TrackResult[], tol = MATCH_S) {
   const med = (a: number[]) => (a.length ? [...a].sort((x, y) => x - y)[a.length >> 1] : NaN);
   const recall = hits / Math.max(1, labels), precision = hits / Math.max(1, found);
   return {
-    tracks: results.length, labels, found, hits,
+    tracks: results.length, labels, found, hits, wrong,
     recall, precision, f1: (2 * recall * precision) / Math.max(1e-9, recall + precision),
     medianError: med(errs), medianAbsError: med(errs.map(Math.abs)), medianLatency: med(lat),
   };
@@ -136,7 +158,7 @@ export function score(results: TrackResult[], tol = MATCH_S) {
 const fmt = (s: ReturnType<typeof score>) =>
   `tracks ${s.tracks}  drops: labelled ${s.labels}, found ${s.found}, hits ${s.hits}  ` +
   `recall ${(s.recall * 100).toFixed(1)}%  precision ${(s.precision * 100).toFixed(1)}%  F1 ${(s.f1 * 100).toFixed(1)}  ` +
-  `median err ${s.medianError.toFixed(3)} s (|${s.medianAbsError.toFixed(3)}|)  latency ${s.medianLatency.toFixed(2)} s`;
+  `wrong (in a labelled build/break) ${s.wrong}  median err ${s.medianError.toFixed(3)} s (|${s.medianAbsError.toFixed(3)}|)  latency ${s.medianLatency.toFixed(2)} s`;
 
 // ---- worker mode: analyse the ids it is sent, reply with results ----
 if (process.argv[2] === '--worker') {
@@ -188,6 +210,35 @@ if (process.argv[2] === '--worker') {
   console.log(`  ±${MATCH_S} s  ${fmt(score(results))}`);
   console.log(`  ±3 s    ${fmt(score(results, 3))}`);
   const noDrop = results.filter((r) => r.labels.drops.length && !r.drops.length).length;
+  // Per route: hits and definite errors (inside a labelled build/break).
+  const routes: Record<string, { found: number; hits: number; wrong: number }> = {};
+  for (const r of results) {
+    const m = matchDrops(r.labels.drops, r.drops.map((d) => d.time), 3);
+    for (const d of r.drops) {
+      const k = (routes[d.via || '?'] ??= { found: 0, hits: 0, wrong: 0 });
+      k.found++;
+      if (m.hits.some((h) => h.found === d.time)) k.hits++;
+      else if ([...r.labels.builds, ...r.labels.breaks].some(([a, b]) => d.time > a + 1 && d.time < b - 1) &&
+        !r.labels.drops.some((x) => Math.abs(x - d.time) < 3)) k.wrong++;
+    }
+  }
+  if (args.includes('--features')) {
+    const groups: Record<string, number[][]> = {};
+    for (const r of results) {
+      const m = matchDrops(r.labels.drops, r.drops.map((d) => d.time), 3);
+      for (const d of r.drops) {
+        const hit = m.hits.some((h) => h.found === d.time);
+        const wrong = !hit && [...r.labels.builds, ...r.labels.breaks].some(([a, b]) => d.time > a + 1 && d.time < b - 1) && !r.labels.drops.some((x) => Math.abs(x - d.time) < 3);
+        const g = `${d.via}/${hit ? 'hit' : wrong ? 'wrong' : 'other'}`;
+        (groups[g] ??= []).push([d.strength, d.lift, d.bassLift]);
+      }
+    }
+    const q = (a: number[], p: number) => [...a].sort((x, y) => x - y)[Math.floor(a.length * p)]?.toFixed(2);
+    for (const [g, rows] of Object.entries(groups).sort())
+      console.log(`  ${g.padEnd(16)} n=${String(rows.length).padStart(3)}  strength q25/50/75 ${[0.25, 0.5, 0.75].map((p) => q(rows.map((r) => r[0]), p)).join('/')}` +
+        `  lift ${[0.25, 0.5, 0.75].map((p) => q(rows.map((r) => r[1]), p)).join('/')}  bassLift ${[0.25, 0.5, 0.75].map((p) => q(rows.map((r) => r[2]), p)).join('/')}`);
+  }
+  console.log(`  by route (±3 s): ${Object.entries(routes).map(([k, v]) => `${k} ${v.hits}/${v.found} hit, ${v.wrong} wrong`).join('; ')}`);
   console.log(`  tracks with labelled drops but none found: ${noDrop}/${results.filter((r) => r.labels.drops.length).length}`);
   if (args.includes('--list')) {
     for (const r of results) {

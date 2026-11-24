@@ -148,6 +148,117 @@ What the app does with it:
    - Video out to other VJ software: document the OBS browser-source route (Syphon on Mac, NDI via plugin); an Electron wrapper later if needed.
    - Avoid AGPL/GPL libraries in the app bundle (hydra-synth, essentia.js, aubio).
 
+## Phase 7: Manual VJ mode (built 2026-11-23, branch `manual-vj`)
+The user wants to play the visuals by hand instead of relying on auto drop detection.
+
+**Status (2026-11-23):** steps 1-5 are built, tested and committed on `manual-vj` (not pushed). Below the
+original plan, "As built" lists what changed while building it.
+
+**As built (self-audit decisions, the user was away and delegated them):**
+- **Switching is instant**, not quantized: waiting up to ~470 ms for a beat felt laggy, and keys exist to be fast. Only the drop is quantized (it is a musical event). Shift+key is not used.
+- **The mode key again steps the look** (Q Q Q cycles shapes looks). **T** is the custom-shader mode (1-9 pick a saved shader).
+- **Tap maths:** least-squares fit over the last 16 taps (8 taps at +-25 ms jitter is ~1-2% off; 16 is ~0.4 BPM), outlier taps start a new series, a lone tap resyncs the "1". `0` toggles whole BPM, Backspace forgets the tempo.
+- **Taps snap to the audio tracker's BPM** when audio is running and tempo confidence >= 0.4 (within 3%, or half/double). Found on the Same LA run: jittery taps read 136.7 and the drop drifted 0.23 s by the labelled downbeat; with the snap, 56 ms. The HUD shows a note after the BPM when snapped.
+- **Before any taps** the clock is a virtual 128 BPM at zero beat confidence: builds and drops work, beat pulses stay off (pulses on a guessed beat look wrong).
+- **Build length** remembers the last real build (2+ bars, snapped to 4/8/16/32) and extends to the next phrase when held past its line. A hold-and-release under a beat is a quick "drop now". A drop lasts 32 bars, then calm.
+- **No audio needed:** "Visuals only" on the start screen; synthetic band levels stand in for the audio. "Start audio" can be added later.
+- **H cycles** controls+debug hidden (HUD stays) -> everything hidden -> back. The debug overlay starts hidden in manual mode (D).
+- **Camera:** 9 filters (ascii, neon edges, thermal, glitch, kaleido, halftone, mosaic, aura, echo). Feedback filters run at half resolution through a new optional `VisualScene.prerender(gl)` hook. A blocked/absent camera shows CAM BLOCKED and the filters run on a placeholder image. The camera scene is tagged `sections: []`: the director and auto's number keys never pick it.
+- **Strobe:** `Strobe.onDrop` (auto) vs `trigger(held)` (manual). Starts on the beat just gone (within 120 ms) or the next; refused requests are dropped, not queued.
+- **Tests:** unit `tap-tempo`, `performer`, `deck`, `strobe-manual`; e2e `manual`, `looks` (every look lit + screenshots), `camera` (canvas-stream webcam), `real-track` (local only: a manual session over Same LA). The existing e2e specs now open `?auto=1`.
+
+**Live mode (2026-11-24, user request): a third mode keyed purely off the VJ's presses.** `L` toggles it inside manual (or `?live=1`); the mode button cycles Manual -> Live -> Auto. The HUD says LIVE · NO CLOCK.
+- **Space = one hit on its keydown** (no keyup wait, no beat quantize): the pulse is at full on the next frame (e2e-checked), plays out over 0.42 s, then the visuals rest. Nothing repeats on its own: `lastBeatTime` follows the phase so no scene extrapolates another beat. Each press is one "beat" for scene steps and the director (4 presses = a bar). beatConfidence is 1 throughout, so the beat gate never fades a hit in.
+- **S = one flash** on the next frame (`Strobe.flash()`: a 1-blink burst that leaves the scene alone), then normal. Still inside the 3 flashes/s budget: a press with no room is skipped, not delayed (late flashes would feel wrong).
+- **Hold = build, release = drop at once** (no grid to land on, no inhale). No snare-roll ladder in a live build: it would run on a clock the VJ isn't playing; the build is the rising tension. The release is the "1" of the drop's bar.
+- Taps in live mode never touch the tapped tempo: L back to the clock resumes it.
+- **Safety:** fast drumming makes beat pulses that can exceed 3 flashes/s; the output-wide limiter softens them (e2e: 8 presses/s stays <= 3 measured). Motion keeps up; brightness pulses get gentler.
+
+**Strobe uncapped (2026-11-24, user request).** `Strobe.capped` is off in the app: every manual/live press flashes, and uncapped bursts don't feed the limiter afterwards. `?safe=1` restores the 3 flashes/s cap (for public shows: photosensitive audiences). The output-wide limiter on scene content (beat pulses, cuts) is unchanged.
+
+**Strobe through blackout (2026-11-24).** B blacks out the scene; a strobe burst or live flash still shows on top (blackout dims only the scene while the strobe runs). The drop's white hit stays hidden under blackout.
+
+**Second view: pop-out output window (built 2026-11-24, O or "Output window").**
+- The renderer's canvas, with its live WebGL context, moves into the pop-out (`Renderer.moveTo`). Its frame loop drives rendering, so the projector gets frames on its own refresh with no copy in between: the lowest-latency option.
+- Rejected alternative: a second renderer fed over BroadcastChannel. It would have to mirror every random director pick, the camera and custom shaders.
+- The main window keeps the controls and HUD, plus a preview (a `captureStream` of the canvas, 30 fps).
+- Keys work in both windows. Pop-out event times are converted to the main clock (each window has its own `timeOrigin`). Moving focus between the two windows does not count as a blur that releases holds.
+- F full-screens the window it's pressed in; double-clicking the pop-out does too.
+- Closing the pop-out (or reloading the main window) brings the output home. A watchdog restarts the loop if the pop-out closed with a frame still pending.
+- e2e: `output.spec.ts`.
+- Not planned (user, 2026-11-24): automatic placement on the projector. Drag it there once.
+
+**MIDI controller mapping (built 2026-11-24, K or the MIDI button).**
+- MIDI learn turns a pad, button or knob into a keyboard key: press K, press the key, hit the control. Note on = keydown, note off (or velocity 0) = keyup; a CC is pressed at >= 64, fired only when it crosses that line. So every keyboard behaviour works from a pad with no special cases: hold to build, release to drop, live hits, strobe, Q/W/E + 1-9, Tab, L, B.
+- Actions go through the keyboard handlers with the MIDI event's own timestamp (the same clock as performance.now), so pad timing is as tight as a key.
+- The learning press itself does nothing. Pressing another key while learn waits for the pad changes the key. Esc cancels. Channels matter, and several pads may share a key.
+- Unplugging a device, or focus leaving the app, sends keyups for held controls, so there is no stuck build.
+- Bindings live in localStorage (`drop.midi.bindings`). MIDI starts silently on load if permission was already granted; otherwise on K or the MIDI button.
+- Files: `src/midi/map.ts` (pure), `src/midi/midi.ts` (Web MIDI), `src/ui/midiPanel.ts`. Tests: `tests/unit/midi-map.test.ts`, `tests/e2e/midi.spec.ts` (fake controller).
+- Ideas not built: MIDI clock (0xF8) as a tempo source, faders for continuous values (intensity, gain), pad LEDs showing the mode.
+
+**Decisions (user, 2026-11-23):**
+- **Tab** switches between Auto and Manual. Manual is the default. Auto (the current detector + director) stays available.
+- **Q / W / E** pick the mode: shapes, tunnel, camera. **1–9** then pick a variant of the active mode. **S** stays strobe, **C** stays the custom panel.
+- **Space tap** = tap tempo + resync (Resolume style). **Space hold** = build. **Release** = drop.
+- **Camera** is its own full-screen mode: webcam + filter 1–9. It is not layered over the other scenes.
+
+**Research notes (pro VJ practice):**
+- Club VJs mostly time from tap tempo, then nudge with +/- and resync on the "1" (Resolume). Tapped BPMs drift when they land between whole numbers, so a round-to-whole option helps.
+- Pro tools quantize cuts and triggers to the beat, so a press that comes a little early still lands on the grid.
+- Momentary (hold) controls are standard for builds and speed-ups: hold to ramp up, release to snap back. A stuck trigger is a show-stopper, so every hold must clear on keyup, on window blur, and on a visibility change.
+- Direct key/pad triggers (<50 ms) beat menu navigation. Keep everything on single keys under the left hand, with a small HUD that confirms state at a glance.
+
+**Architecture: manual mode writes `musicState`, everything downstream stays the same.** `demoClock.ts` already proves the pattern: a synthetic, perfect beat clock fills `musicState`, and the director, scenes, strobe and flash limiter run unchanged. Manual mode is a "performer clock" built the same way:
+```
+keys -> src/manual/performer.ts (tap tempo, hold/release state machine, mode + variant)
+     -> writes musicState: bpm, beatPhase, barPhase, beatIndex, beatConfidence=1, section,
+        buildProgress, rollRate, gap, expectedDrop, dropTime/downbeatIndex
+     -> audio, if it is running, still fills levels/energy/spectrum (texture only, no section logic)
+     -> director in "manual" mode: scene + variation come from the performer, palettes/colour steps still run
+```
+
+**Files:**
+- `src/manual/tapTempo.ts` (pure, unit-tested). Uses keydown timestamps (`e.timeStamp`), the median of the last 4–8 intervals, and resets after a 2 s gap. The first tap of a new series resyncs beat 1. Rejects outliers more than 15% from the median. Optional round-to-whole BPM. Also handles nudges: `[`/`]` move the phase ±10 ms, `-`/`=` change the BPM by ±0.1.
+- `src/manual/performer.ts` (pure, unit-tested): the space state machine.
+  - A press shorter than 250 ms is a **tap**. It counts at its keydown time, so a hold never adds a tap.
+  - A press of 250 ms or longer is a **hold**. It enters `build`. `buildProgress` ramps over 8 bars at the current BPM, with the roll ladder from Build anatomy (4 bars of quarters, 2 of 8ths, 1 of 16ths, 1 of 32nds). After 8 bars it holds at max tension.
+  - **Release** = drop, quantized. If the release lands within 120 ms after a beat, the drop fires now on that beat. Otherwise the output goes into the "inhale" (`gap`) until the next beat, then drops. A drop at the downbeat resets the bar count, so phrases count from the user's drop.
+  - The drop holds for 16 bars, then eases to calm unless the user builds again.
+  - `e.repeat` is ignored. `blur`/`visibilitychange` cancel a hold back to calm. No stuck builds.
+  - Before any taps, the BPM defaults to 128 so hold/release still work.
+- `src/manual/keys.ts`: the key map. It replaces the number-key scene pick in manual mode. Scene switches go through `renderer.setScene` (the lock already exists).
+  - (Superseded, see "As built": switching is instant.)
+- `src/visuals/scenes/shapes.ts`: expose its 8 variations (SIDES_SEQ × MODE_SEQ) so `variation` can be set directly. Add one more to fill 1–9.
+- `src/visuals/scenes/tunnel.ts`: add variants (it has none now). Candidates: round / square / hex cross-section, twisting, checker vs rings vs lines pattern, warp-speed streaks, two counter-rotating tubes. Drive them from a `uVariant` uniform plus a smooth crossfade.
+- `src/visuals/scenes/camera.ts` (new): `getUserMedia({ video })`, a `THREE.VideoTexture` (`colorSpace = SRGBColorSpace`, since we render linear) and one ShaderMaterial per filter on the full-screen quad. Only the first E press asks for camera permission. If it is denied, show a message and stay on the current scene. Filters 1–9 (our own implementations of standard effects, not copied code):
+  1 ASCII (glyph atlas from canvas), 2 Neon edges (Sobel + feedback trail), 3 Thermal (luma → heat LUT), 4 RGB split / glitch, 5 Kaleidoscope, 6 Halftone, 7 Pixel mosaic, 8 Motion aura / feedback trails, 9 Slit-scan.
+  - Each filter reads `beatAmount` (pulse), `buildProgress` (e.g. more glitch, faster kaleido spin, a rising threshold), `inhale` and the drop. So space tap/hold/release behave the same as in the other modes.
+  - Mirror toggle (selfie view) on by default. Exposure/contrast pre-pass.
+  - The video stays on the device; nothing is uploaded. Stop the tracks when leaving camera mode.
+- **Strobe in manual mode:** **S fires one burst** (the existing one-bar, 4-blink strobe v2) on the next beat, instead of toggling auto-strobe. The beat-confidence gate does not apply (the user is the confidence), but the flash limiter still has the last word, so a WCAG 3 flashes/s cap holds even if S is mashed. Hold S = keep bursting each bar while held, still capped. In Auto mode, S keeps its current toggle meaning.
+- `src/ui/hud.ts`: a small corner HUD (hidden with H) showing AUTO/MANUAL, mode + variant (e.g. `TUNNEL 3`), BPM with a 4-dot beat indicator that flashes on taps, and a build bar while space is held.
+- `src/main.ts`: route keys by mode. Manual must work **without a mic**: the performer clock runs without audio, and the synthetic kick envelope from `demoClock` stands in for levels when no input is running.
+
+**Custom Shadertoy scenes** (Phase 5) currently take number keys 3+. In manual mode they move to a 4th mode key, **T**, with 1–9 picking a saved shader. (Not confirmed with the user yet.)
+
+**Licensing:** virtual-vj (manoelpiovesan) has no LICENSE file, so its code is all rights reserved. Use it only as a reference for which effects exist. Write the shaders from scratch (the shader-dev skill covers edge detection, halftone, kaleidoscope/polar, feedback and post-processing).
+
+**Build order:**
+1. `tapTempo.ts` + `performer.ts` with unit tests (taps at 128 BPM → ±0.5 BPM; hold → build → drop on the beat; quantize window; blur cancels a hold; repeat ignored).
+2. Manual mode wiring: Tab toggle, performer → `musicState`, Q/W + 1–9, HUD. Works with the existing shapes (8 variants) right away.
+3. Tunnel variants.
+4. Camera scene + 9 filters (e2e uses Chromium's fake video device; `getUserMedia` video may hang on this Mac like audio does, so the default e2e injects a canvas stream instead).
+5. Manual strobe on S, nudges, round-BPM, polish. Then a fresh review agent against this section.
+
+**Verification:** with `npm run dev`, no mic:
+- Tap space 4 times to a 128 BPM track. The HUD reads 128 and the shapes pulse on the kick.
+- Hold space for 8 bars. The roll ladder and tension rise.
+- Release just before the drop. The cut lands on the beat.
+- Press E, then 1–9. Each filter shows the webcam and reacts to tap/hold/release.
+- Mash S. The limiter keeps it at 3 flashes/s or fewer.
+- Alt-tab mid-hold. The build cancels.
+
 ## Drop detection on real tracks: SSME evaluation (in progress, 2026-11-23)
 - **Data:** SSME (TU Delft, https://osf.io/eydxk/). 402 CC-licensed EDM tracks, MP3 included, with expert drop/build/break labels in whole seconds (about ±2 s).
   - It lives in `datasets/ssme/` (gitignored, ~1.9 GB).
@@ -162,15 +273,24 @@ What the app does with it:
   - 27: found but more than 3 s off, mostly 13-15 s (8 bars) early. The build has a kick in it, and its kick-in was taken as the drop.
   - 18: no low-end cut at all. 5: only the bass dips.
   - The timelines also show many builds that keep the kick or bass and cut it only for the last beat to bar before the drop.
-- **Experiment 1 (worth keeping): allow a drop out of a breakdown at least 4 bars long** when the sub comes back with the 2x jump. Dev recall 27% -> 40% at ±3 s, precision steady at ~17% (2 bars: 46% recall but far more detections; 8 bars: 30%).
-- **Experiment 2 (unfinished): a short-gap route.** The sub falls near zero for 1 beat to 2 bars, then slams back = drop. The first version never fired: the fast gap envelope recovers before the kick-back test (`lowFast > 0.6 x lowRef`) passes. Fix written but not yet run: stay armed for 1 beat after the sound comes back.
-- **The experiment code is in `datasets/ssme/drop-experiments.patch`.** It uses `process.env` switches, which crash the browser worklet: turn them into constants before shipping.
-- **Next:**
-  1. Run experiment 2 with the fix.
-  2. Check `KICK_BACK_RATIO` against the 30 s peak reference. A drop quieter than the loudest earlier section may never count as "kick back".
-  3. Reject the early mid-build kick-ins.
-  4. Re-run the unit tests (synthetic tracks plus Same LA).
-  5. Then score the held-out test split once.
+- **Shipped (2026-11-23)**, constants and reasons in `src/audio/sections.ts`. Each `dropTime` now records how it was found in `dropVia`.
+  1. **Drop out of a breakdown at least 4 bars long** when the kick comes back with the 2x jump. (2 bars added too many detections; 8 bars missed most of these drops.)
+  2. **Short-gap route.** The sub falls near zero (< 0.06 of the groove reference) for 1 beat to 2 bars, then the kick slams back. Three conditions: the low end was already below half the track's full-groove level going in (a fill interrupts a full groove); no other gap in the 2.25 bars before (otherwise it's the groove itself, e.g. half-time kicks); and at least 16 bars since the last drop.
+  3. **Strength gate on every route:** the returning kick's raw sub peak must be >= 0.45 of the track's loudest kicks so far (90 s half-life). Real drops measured a median of 0.9; mid-build kick-ins and fills 0.3.
+- **Method:** each change was tried on dev first. Errors were measured as "detections inside a labelled build/break" as well as recall, because the labels are incomplete. A per-route breakdown and a feature comparison of hits against errors (`--features`) showed which signal separates them.
+- **Results at ±3 s:**
+
+  | | dev recall | dev definite errors | held-out test recall | test precision | test definite errors | test tracks with no drop found |
+  |---|---|---|---|---|---|---|
+  | before | 27% | 66 | 24% | 17% | 83 | 33/127 |
+  | after | 43% | 61 | 40% | 20% | 61 | 16/127 |
+
+- **Same LA:** the false drop at 23 s is gone (rejected as weak), and the real drop is still exact (78.45 s). A new detection at 35.5 s (short-gap route) needs checking by ear.
+- **Tests:** the synthetic breakdown tests now expect a drop when the kick returns after 16 kickless bars, per the data. A new test checks that a 3-bar break still returns to calm. The steady half-time groove still never drops.
+- **Next ideas:**
+  - Most remaining misses have no low-end cut, or the bass dips only slightly. That would need features beyond the sub band (e.g. a full-spectrum energy jump, or spectral novelty).
+  - The ±1 s recall (20%) is limited partly by the whole-second labels.
+  - Try EDM-CUE phrase priors (drops on 16-bar lines) once a downbeat estimate exists.
 
 ## Testing approach (agreed 2026-11-18)
 - **Pure analysis code**: write `beat.ts` / `sections.ts` / `strobe.ts` as plain TS functions over PCM frames or spectra, with no DOM or Web Audio inside them, so they run in Node.

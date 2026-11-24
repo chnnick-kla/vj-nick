@@ -39,8 +39,8 @@ test.describe('custom visuals', () => {
   test.use({ injectWav: '/tests/fixtures/kick128.wav' });
 
   test('paste a Shadertoy shader: it becomes the live scene and hears the music; survives a reload', async ({ page, consoleErrors }) => {
-    await page.goto('/');
-    await page.getByRole('button', { name: 'Start audio' }).click();
+    await page.goto('/?auto=1');
+    await page.getByRole('button', { name: 'Start with audio' }).click();
     await waitForAudioSeconds(page, 2);
 
     await page.getByRole('button', { name: 'Custom…' }).click();
@@ -65,9 +65,9 @@ test.describe('custom visuals', () => {
     expect(await page.evaluate(() => (window as any).__drop.renderer.sceneName)).toBe('fft test');
 
     await page.reload();
-    await page.getByRole('button', { name: 'Start audio' }).click();
+    await page.getByRole('button', { name: 'Start with audio' }).click();
     const names = await page.evaluate(() => (window as any).__drop.renderer.scenes.map((s: { name: string }) => s.name));
-    expect(names).toEqual(['shapes', 'tunnel', 'fft test']);
+    expect(names).toEqual(['shapes', 'tunnel', 'camera', 'fft test']);
     await page.keyboard.press('3');
     await page.waitForTimeout(200);
     expect(await page.evaluate(() => (window as any).__drop.renderer.sceneName)).toBe('fft test');
@@ -75,14 +75,14 @@ test.describe('custom visuals', () => {
   });
 
   test('compile errors point at the user line; nothing is added', async ({ page, consoleErrors }) => {
-    await page.goto('/');
-    await page.getByRole('button', { name: 'Start audio' }).click();
+    await page.goto('/?auto=1');
+    await page.getByRole('button', { name: 'Start with audio' }).click();
     await page.keyboard.press('c');
     await page.getByLabel('Shader source').fill(BROKEN);
     await page.getByRole('button', { name: 'Add scene' }).click();
     await expect(page.locator('#custom-errors')).toContainText('Line 3:');
     await expect(page.locator('#custom-errors')).toContainText('fragColr');
-    expect(await page.evaluate(() => (window as any).__drop.renderer.scenes.length)).toBe(2);
+    expect(await page.evaluate(() => (window as any).__drop.renderer.scenes.length)).toBe(3);
 
     await page.getByLabel('Shader source').fill('void foo() {}');
     await page.getByRole('button', { name: 'Add scene' }).click();

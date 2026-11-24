@@ -222,6 +222,13 @@ export class FlashLimiter {
     return this.damping === 0 && this.pulse === 1 && this.load() <= FLASH_HEADROOM_AT;
   }
 
+  /** Mean relative luminance of the last measured frame (tests and the debug overlay: is anything showing?). */
+  get meanLuminance() {
+    let sum = 0;
+    for (let i = 0; i < this.lumBuf.length; i++) sum += this.lumBuf[i];
+    return this.lumBuf.length ? sum / this.lumBuf.length : 0;
+  }
+
   stats(): LimiterStats {
     this.prune();
     return { flashes: this.flashesIn('lum'), redFlashes: this.flashesIn('red'), damping: this.damping, pulseScale: this.pulse };
