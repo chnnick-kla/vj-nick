@@ -14,8 +14,12 @@ export const RESET_GAP = 2;
 export const MAX_TAPS = 16;
 /** A tap this far off the predicted beat (fraction of a beat) starts a new series. */
 export const OUTLIER = 0.3;
-/** A tapped BPM within this fraction of the audio hint (or its half/double) snaps to the hint. */
-export const HINT_SNAP = 0.03;
+/**
+ * A tapped BPM within this fraction of the audio hint (or its half/double) snaps to the hint. Tight on
+ * purpose: 8 jittery taps are ~1% off, while a confidently wrong tracker (131 on a 135 track, seen under
+ * load) is ~3% off and must not win.
+ */
+export const HINT_SNAP = 0.015;
 export const MIN_BPM = 40;
 export const MAX_BPM = 240;
 
@@ -60,7 +64,8 @@ export class TapTempo {
     if (this.taps.length === 1) k = 1;
     else {
       const period = this.fitPeriod();
-      const pos = (t - this.taps[0]) / period;
+      // Beat numbers keep counting after old taps fall out of the window.
+      const pos = this.beats[0] + (t - this.taps[0]) / period;
       k = Math.round(pos);
       if (Math.abs(pos - k) > OUTLIER || k <= this.beats[this.beats.length - 1]) return this.startSeries(t);
     }

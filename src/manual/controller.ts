@@ -48,6 +48,8 @@ export class ManualController {
     const was = this.enabledFlag;
     this.enabledFlag = on;
     const strobe = this.renderer.strobe;
+    // Manual runs on performance time, auto on AudioContext time: no burst or history may cross over.
+    if (was !== on) strobe.reset();
     if (on) {
       strobe.enabled = true;
       strobe.onDrop = false;

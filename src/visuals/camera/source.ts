@@ -11,6 +11,7 @@ export class CameraSource {
   readonly video: HTMLVideoElement;
   private stream: MediaStream | null = null;
   private starting: Promise<void> | null = null;
+  private generation = 0;
 
   constructor() {
     this.video = document.createElement('video');
@@ -26,35 +27,41 @@ export class CameraSource {
   start(): Promise<void> {
     if (this.status === 'on') return Promise.resolve();
     if (this.starting) return this.starting;
+    // A stop() while this start is in flight bumps the generation, so the stale start backs out.
+    const gen = ++this.generation;
     this.status = 'starting';
     this.error = '';
-    this.starting = (async () => {
+    const run = (async () => {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
           video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
           audio: false,
         });
-        if (this.status !== 'starting') {
-          // stopped while the prompt was up
+        if (gen !== this.generation) {
           for (const t of stream.getTracks()) t.stop();
           return;
         }
         this.stream = stream;
         this.video.srcObject = stream;
         await this.video.play();
+        if (gen !== this.generation) return; // stop() already released the stream
         this.status = 'on';
       } catch (e) {
+        if (gen !== this.generation) return;
         const name = (e as DOMException).name;
         this.status = name === 'NotAllowedError' || name === 'SecurityError' ? 'denied' : 'error';
         this.error = (e as Error).message;
       } finally {
-        this.starting = null;
+        if (gen === this.generation) this.starting = null;
       }
     })();
-    return this.starting;
+    this.starting = run;
+    return run;
   }
 
   stop() {
+    this.generation++;
+    this.starting = null;
     for (const t of this.stream?.getTracks() ?? []) t.stop();
     this.stream = null;
     this.video.srcObject = null;

@@ -64,6 +64,10 @@ export class Strobe {
   onDrop = true;
   private requested = false;
   private held = false;
+  /** Manual: the beat a requested burst will start on (bursts are created only when it arrives). */
+  private pendingStart = -1;
+  /** A refused tap retries on the following beats until this time (one bar), re-checking the budget each time. */
+  private retryUntil = -1;
   /** Blink onset times (for tests and the debug overlay). */
   readonly flashes: number[] = [];
   /** Own transitions (kept across bursts for the window). */
@@ -83,13 +87,31 @@ export class Strobe {
    * has no room for the first blink, so mashing the key can't beat the 3 flashes/s cap.
    */
   trigger(held = false) {
-    this.requested = true;
     this.held = held;
+    // A tap during a running burst doesn't queue another (no surprise bar later); a hold keeps it going.
+    if (!this.burst) this.requested = true;
   }
 
-  /** Manual: the key was let go; the running burst finishes its bar. */
+  /** Manual: the key was let go. A tap still fires its one burst (keyup often lands before the next frame). */
   untrigger() {
     this.held = false;
+  }
+
+  /**
+   * Forget everything (mode switch): the clock changes between manual (performance time) and auto
+   * (AudioContext time), so a burst or transition history from one is meaningless on the other.
+   */
+  reset() {
+    this.held = false;
+    this.requested = false;
+    this.pendingStart = -1;
+    this.retryUntil = -1;
+    this.burst = null;
+    this.onUntil = -Infinity;
+    this.own.length = 0;
+    this.flashes.length = 0;
+    this.lastDrop = -1;
+    this.lastExpected = -1;
   }
 
   update(state: Readonly<MusicState>, gate: StrobeGate): StrobeFrame {
@@ -115,16 +137,25 @@ export class Strobe {
       }
     }
 
-    if ((this.requested || this.held) && !this.burst && this.enabled && state.bpm > 0) {
+    if ((this.requested || this.held) && !this.burst && this.pendingStart < 0 && this.enabled && state.bpm > 0) {
       const period = 60 / state.bpm;
       const since = Math.max(0, now - state.lastBeatTime) % period;
-      const start = since <= MANUAL_LATE ? now - since : now - since + period;
+      this.pendingStart = since <= MANUAL_LATE ? now - since : now - since + period;
+      this.retryUntil = this.pendingStart + BURST_BEATS * period;
+      this.requested = false;
+    }
+    if (this.pendingStart >= 0 && !this.burst && now >= this.pendingStart - 1e-6) {
+      // Created only now, on its beat: until then the limiter keeps watching the scene (the burst puts it on hold).
+      const start = this.pendingStart;
+      this.pendingStart = -1;
+      const period = state.bpm > 0 ? 60 / state.bpm : 0;
       const prior = gate.recent().slice();
-      if (gate.canStart() && this.fits(Math.max(now, start), prior, 2)) {
+      if (this.enabled && period > 0 && gate.canStart() && this.fits(now, prior, 2)) {
         this.burst = { start, end: start + BURST_BEATS * period, period, next: 0, prior, made: [], dark: false };
         out.started = this.burst.end;
+      } else if (period > 0 && start + period < this.retryUntil) {
+        this.pendingStart = start + period; // no room yet (e.g. the limiter is still damping a drop): next beat
       }
-      this.requested = false;
     }
 
     const b = this.burst;

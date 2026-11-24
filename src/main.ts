@@ -36,7 +36,7 @@ const errorEl = $('#error');
 const debug = new DebugOverlay();
 const input = new AudioInput();
 /** Tempo confidence the audio tracker needs before manual taps snap to its BPM. */
-const SNAP_CONFIDENCE = 0.4;
+const SNAP_CONFIDENCE = 0.5;
 input.onFrame = (msg) => {
   applyFrame(msg);
   debug.onFrame(msg);
@@ -84,6 +84,8 @@ function setStrobe(on: boolean) {
   strobeBtn.textContent = manual.enabled ? 'Strobe (S)' : `Strobe ${on ? 'on' : 'off'}`;
 }
 function setManual(on: boolean) {
+  // Leaving manual: its clock and section must not linger (with no audio, nothing else would overwrite them).
+  if (manual.enabled && !on) resetMusicState();
   manual.setEnabled(on, autoStrobe);
   modeBtn.textContent = on ? 'Manual' : 'Auto';
   modeBtn.setAttribute('aria-pressed', String(on));
@@ -239,8 +241,12 @@ fileInput.onchange = async () => {
 };
 gainInput.oninput = () => input.setGain(Number(gainInput.value));
 
+/** Text entry only: a focused select or slider must not swallow Space, Q/W/E or Tab mid-set. */
+const TEXT_INPUTS = new Set(['text', 'search', 'number', 'email', 'url', 'password', 'tel']);
 const typing = (e: Event) =>
-  e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement;
+  e.target instanceof HTMLTextAreaElement || (e.target instanceof HTMLInputElement && TEXT_INPUTS.has(e.target.type));
+// After using the audio picker or gain slider, hand the keys back to the performer.
+for (const el of [sourceSel, gainInput]) el.addEventListener('change', () => el.blur());
 /** H: controls+debug hidden (HUD stays) -> everything hidden -> everything back. */
 function cycleUi() {
   const ui = document.body.classList.contains('ui-hidden');

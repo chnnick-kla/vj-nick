@@ -95,3 +95,13 @@ test('camera: auto mode turns the camera off and never shows it', async ({ page 
   await page.waitForTimeout(200);
   expect((await info(page)).scene).not.toBe('camera');
 });
+
+test('camera: E, Tab, Tab, E in quick succession still ends with a live camera', async ({ page }) => {
+  await start(page, 'ok');
+  await press(page, 'Tab', 'Tab');
+  await press(page, 'Tab', 'Tab');
+  await press(page, 'KeyE', 'e');
+  await page.waitForFunction(() => (window as any).__drop.camera.ready, null, { timeout: 10_000 });
+  expect((await info(page)).status).toBe('on');
+});
+

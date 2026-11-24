@@ -304,3 +304,42 @@ describe('nearestBuildBars', () => {
     expect(nearestBuildBars(40)).toBe(32);
   });
 });
+
+describe('Performer: the grid changes during the inhale', () => {
+  function inhaling() {
+    const p = new Performer();
+    const last = tapIn(p, 4, 1);
+    const t = last + 4 * P;
+    p.spaceDown(t);
+    run(p, t, t + 2 * BAR);
+    const release = t + 2 * BAR + 0.5 * P;
+    p.spaceUp(release);
+    run(p, release, release + 0.02);
+    return { p, release, next: t + 2 * BAR + P };
+  }
+
+  it('a phase nudge moves the pending drop with the grid', () => {
+    const { p, release, next } = inhaling();
+    p.tempo.nudgePhase(0.05);
+    const f = run(p, release + 0.03, release + P);
+    const drop = f.find((x) => x.section === 'drop')!;
+    expect(drop.dropTime).toBeCloseTo(next + 0.05, 6);
+  });
+
+  it('Backspace (tempo cleared) drops now and restarts the bars on the virtual grid', () => {
+    const { p, release } = inhaling();
+    p.tempo.clear();
+    const f = run(p, release + 0.05, release + 0.2);
+    expect(f[0].section).toBe('drop');
+    expect(f[0].dropTime).toBeCloseTo(release + 0.05, 6);
+    expect(f[0].barPhase).toBeLessThan(0.05);
+  });
+
+  it('a blur during the inhale cancels the drop', () => {
+    const { p, release } = inhaling();
+    p.cancel(release + 0.05);
+    const f = run(p, release + 0.06, release + P);
+    expect(f.every((x) => x.section === 'calm')).toBe(true);
+  });
+});
+

@@ -38,8 +38,11 @@ export class Performer {
   private buildStart = -1;
   private buildBars = DEFAULT_BUILD_BARS;
   private lastBuildBars = DEFAULT_BUILD_BARS;
+  /** Drop scheduled for the beat after a release (the inhale), and the release time it came from. */
   private pendingDrop = -1;
   private pendingBeat = 0;
+  private releasedAt = -1;
+  private hadGrid = false;
   private dropTime = -1;
   /** Beat (grid index) bars count from: the series' downbeat, or the last drop. */
   private barAnchor = 0;
@@ -83,7 +86,9 @@ export class Performer {
   /** Window blur / tab hidden: a hold can't be trusted to see its keyup, so drop it back to calm. */
   cancel(t: number) {
     this.downAt = null;
-    if (!this.holding) return;
+    const inhaling = this.pendingDrop >= 0;
+    this.pendingDrop = -1;
+    if (!this.holding && !inhaling) return;
     this.holding = false;
     this.buildStart = -1;
     this.setSection('calm', t);
@@ -94,6 +99,7 @@ export class Performer {
       this.holding = true;
       this.startBuild(this.downAt, t);
     }
+    this.followGrid(t);
     if (this.pendingDrop >= 0 && t >= this.pendingDrop) this.fireDrop(this.pendingDrop, this.pendingBeat);
     if (this.section === 'build' && this.holding) {
       const elapsedBars = (t - this.buildStart) / this.bar();
@@ -172,11 +178,42 @@ export class Performer {
       this.fireDrop(t, 0);
       return;
     }
-    const b = this.tempo.beatAt(t)!;
-    if (t - b.beatTime <= LATE_RELEASE) this.fireDrop(b.beatTime, b.beat);
+    this.releasedAt = t;
+    this.schedule(t);
+  }
+
+  /** Drop on the beat just gone (within LATE_RELEASE of the release) or schedule it for the next one. */
+  private schedule(now: number) {
+    const b = this.tempo.beatAt(this.releasedAt)!;
+    if (this.releasedAt - b.beatTime <= LATE_RELEASE) this.fireDrop(b.beatTime, b.beat);
     else {
       this.pendingDrop = b.beatTime + this.tempo.period;
       this.pendingBeat = b.beat + 1;
+      if (now >= this.pendingDrop) this.fireDrop(this.pendingDrop, this.pendingBeat);
+    }
+  }
+
+  /**
+   * The grid changed under us (a resync tap, a nudge, Backspace): re-place a pending drop on the new grid,
+   * and after Backspace start the virtual grid's bars here (old beat indices mean nothing on it).
+   */
+  private followGrid(t: number) {
+    const has = this.tempo.grid !== null;
+    if (this.hadGrid && !has) {
+      this.virtualAnchor = t;
+      this.barAnchor = 0;
+      this.series = -1;
+      if (this.pendingDrop >= 0) this.fireDrop(t, 0);
+    }
+    this.hadGrid = has;
+    if (this.pendingDrop >= 0 && has) {
+      const b = this.tempo.beatAt(this.releasedAt)!;
+      const late = this.releasedAt - b.beatTime <= LATE_RELEASE;
+      const at = late ? b.beatTime : b.beatTime + this.tempo.period;
+      if (Math.abs(at - this.pendingDrop) > 1e-6) {
+        this.pendingDrop = -1;
+        this.schedule(t);
+      }
     }
   }
 

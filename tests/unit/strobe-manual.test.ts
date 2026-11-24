@@ -106,15 +106,25 @@ describe('manual strobe', () => {
     }
   });
 
-  it('refused while the limiter is damping; the request is dropped, not queued', () => {
-    const s = manualStrobe();
+  it('refused while the limiter is damping: retries on the next beats for one bar, then gives up', () => {
     const bpm = 128, p = 60 / bpm;
+    // damping clears after 2 beats: the burst starts on beat 3 (pressed in beat 0)
+    let s = manualStrobe();
     let damping = true;
-    const { blinks } = run(s, bpm, 0, 8 * p, (t) => {
+    let r = run(s, bpm, 0, 12 * p, (t) => {
       if (Math.abs(t - 0.2) < 0.5 / FPS) s.trigger();
-      if (t > 1) damping = false;
+      if (t >= 2.5 * p) damping = false;
     }, () => !damping);
-    expect(blinks.length).toBe(0);
+    expect(r.blinks.length).toBe(BURST_BEATS);
+    expect(Math.abs(r.blinks[0] - 3 * p)).toBeLessThan(1.5 / FPS);
+    // damping for longer than a bar: nothing, and no late surprise burst
+    s = manualStrobe();
+    damping = true;
+    r = run(s, bpm, 0, 16 * p, (t) => {
+      if (Math.abs(t - 0.2) < 0.5 / FPS) s.trigger();
+      if (t >= 6 * p) damping = false;
+    }, () => !damping);
+    expect(r.blinks.length).toBe(0);
   });
 
   it('needs a tempo', () => {
@@ -123,5 +133,61 @@ describe('manual strobe', () => {
     const st = state(0);
     st.time = 1;
     expect(s.update(st, { canStart: () => true, recent: () => [] }).active).toBe(false);
+  });
+
+  it('a press mid-beat does not hold the limiter before its beat (the scene is never unwatched)', () => {
+    const s = manualStrobe();
+    const bpm = 120, p = 0.5;
+    const st = state(bpm);
+    const step = (t: number) => {
+      const beat = Math.floor(t / p + 1e-9);
+      st.time = t;
+      st.beatIndex = beat;
+      st.lastBeatTime = beat * p;
+      return s.update(st, { canStart: () => true, recent: () => [] });
+    };
+    step(100.25);
+    s.trigger();
+    let f = step(100.26);
+    expect(f.active).toBe(false);
+    expect(f.started).toBeNull();
+    f = step(100.49);
+    expect(f.active).toBe(false);
+    f = step(100.5);
+    expect(f.active).toBe(true);
+    expect(f.started).not.toBeNull();
+  });
+
+  it('reset (mode switch) ends a running burst and forgets its history, even across a clock jump', () => {
+    const s = manualStrobe();
+    const st = state(128);
+    st.time = 100;
+    st.lastBeatTime = 100;
+    s.trigger(true);
+    expect(s.update(st, { canStart: () => true, recent: () => [] }).active).toBe(true);
+    s.reset();
+    s.onDrop = true;
+    st.time = 40; // auto's AudioContext clock
+    st.lastBeatTime = 40;
+    const f = s.update(st, { canStart: () => true, recent: () => [] });
+    expect(f.active).toBe(false);
+    expect(f.scene).toBe(1);
+    expect(s.flashes.length).toBe(0);
+  });
+
+  it('a quick tap (keyup before the next frame) still fires; a tap during a burst does not queue another', () => {
+    const bpm = 128, p = 60 / bpm;
+    const s = manualStrobe();
+    const { blinks } = run(s, bpm, 0, 10 * p, (t) => {
+      if (Math.abs(t - 0.05) < 0.5 / FPS) {
+        s.trigger(true);
+        s.untrigger();
+      }
+      if (Math.abs(t - 2.2 * p) < 0.5 / FPS) {
+        s.trigger(true); // mid-burst tap
+        s.untrigger();
+      }
+    });
+    expect(blinks.length).toBe(BURST_BEATS);
   });
 });

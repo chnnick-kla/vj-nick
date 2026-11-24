@@ -146,11 +146,11 @@ describe('TapTempo', () => {
     expect(tt.beatAt(1)).toBeNull();
   });
 
-  it('audio hint: a tapped BPM within 3% snaps to the detected one; the taps keep the phase', () => {
+  it('audio hint: a tapped BPM within 1.5% snaps to the detected one; the taps keep the phase', () => {
     for (let seed = 1; seed <= 20; seed++) {
       const tt = new TapTempo();
       tt.hint = () => 135;
-      tapAt(tt, 135, 8, 10, 0.025, seed);
+      tapAt(tt, 135, 16, 10, 0.025, seed);
       expect(tt.grid!.bpm).toBe(135);
       expect(tt.snapped).toBe(true);
       expect(Math.abs(tt.grid!.anchor - 10)).toBeLessThan(0.025);
@@ -171,5 +171,22 @@ describe('TapTempo', () => {
     c.hint = () => 0; // tracker unsure
     tapAt(c, 131, 4);
     expect(c.snapped).toBe(false);
+  });
+
+  it('a long steady run (past the tap window) stays one series with the 1 on the first tap', () => {
+    const tt = new TapTempo();
+    tapAt(tt, 120, 30);
+    expect(tt.seriesId).toBe(1);
+    expect(tt.tapCount).toBe(16);
+    expect(tt.grid!.bpm).toBeCloseTo(120, 6);
+    expect(tt.grid!.anchor).toBeCloseTo(10, 6);
+  });
+
+  it('audio hint: a confidently wrong tracker 3% off (131 vs 135) does not win', () => {
+    const tt = new TapTempo();
+    tt.hint = () => 131;
+    tapAt(tt, 135, 8);
+    expect(tt.snapped).toBe(false);
+    expect(tt.grid!.bpm).toBeCloseTo(135, 6);
   });
 });

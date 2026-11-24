@@ -167,4 +167,25 @@ test.describe('manual VJ mode', () => {
     await expect(page.locator('#hud')).toBeVisible();
     await expect(page.locator('#controls')).toBeVisible();
   });
+
+  test('keys still work after touching the gain slider (only text fields swallow keys)', async ({ page }) => {
+    await page.locator('#gain').focus();
+    await page.keyboard.press('w'); // real keypress, targeted at the focused slider
+    await frames(page);
+    expect((await drop(page)).scene).toBe('tunnel');
+  });
+
+  test('Tab to auto with no audio forgets the manual drop', async ({ page }) => {
+    await key(page, 'keydown', 'Space', ' ');
+    await page.waitForTimeout(500);
+    await key(page, 'keyup', 'Space', ' ');
+    await page.waitForTimeout(100);
+    expect((await drop(page)).section).toBe('drop');
+    await press(page, 'Tab', 'Tab');
+    await frames(page);
+    const s = await drop(page);
+    expect(s.section).toBe('calm');
+    expect(s.bpm).toBe(0);
+  });
 });
+
