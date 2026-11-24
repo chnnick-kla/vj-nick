@@ -1,9 +1,9 @@
-import { createShapesScene } from './shapes.ts';
+import type { SceneEntry } from '../renderer.ts';
+import { createShapesScene, SHAPES_LOOKS } from './shapes.ts';
 import { createTunnelScene } from './tunnel.ts';
-import type { SceneFactory } from './types.ts';
 
-/** Order = keyboard shortcut (1, 2, ...). */
-export const SCENES: { name: string; create: SceneFactory }[] = [
-  { name: 'shapes', create: createShapesScene },
+/** Built-in scenes. Auto mode: order = keyboard shortcut (1, 2, ...). Manual mode: Q/W/E, looks on 1-9. */
+export const SCENES: SceneEntry[] = [
+  { name: 'shapes', create: createShapesScene, variants: SHAPES_LOOKS.length },
   { name: 'tunnel', create: createTunnelScene },
 ];

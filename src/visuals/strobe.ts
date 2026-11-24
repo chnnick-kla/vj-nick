@@ -16,6 +16,8 @@ export const STROBE_BASE = 0.08;
 const PREDICTED_BEATS = 1.5;
 /** Transitions are counted in a window this long, ending at a blink's own "off" transition. */
 const WINDOW_SECONDS = 1;
+/** Manual trigger: a press this soon after a beat starts the burst on that beat (else on the next one). */
+export const MANUAL_LATE = 0.12;
 
 /** What the strobe needs from the flash limiter. */
 export interface StrobeGate {
@@ -55,6 +57,13 @@ export interface StrobeFrame {
  */
 export class Strobe {
   enabled = false;
+  /**
+   * Fire a burst on each drop (auto mode). The manual VJ turns this off and fires bursts with `trigger`
+   * instead: the beat-confidence gate doesn't apply (the VJ is the confidence), the flash budget still does.
+   */
+  onDrop = true;
+  private requested = false;
+  private held = false;
   /** Blink onset times (for tests and the debug overlay). */
   readonly flashes: number[] = [];
   /** Own transitions (kept across bursts for the window). */
@@ -67,6 +76,21 @@ export class Strobe {
     dark: boolean;
   } | null = null;
   private onUntil = -Infinity;
+
+  /**
+   * Manual: a one-bar burst on the beat grid, starting on the beat just gone (within MANUAL_LATE) or the
+   * next one. While `held`, a new burst follows each one that ends. Refused (dropped) if the flash budget
+   * has no room for the first blink, so mashing the key can't beat the 3 flashes/s cap.
+   */
+  trigger(held = false) {
+    this.requested = true;
+    this.held = held;
+  }
+
+  /** Manual: the key was let go; the running burst finishes its bar. */
+  untrigger() {
+    this.held = false;
+  }
 
   update(state: Readonly<MusicState>, gate: StrobeGate): StrobeFrame {
     const now = state.time;
@@ -83,12 +107,24 @@ export class Strobe {
       const prior = this.enabled ? gate.recent().slice() : [];
       // Start only if the first blink fits the budget: then the strobe owns the output from this frame
       // (the limiter goes on hold), so the scene is never shown unwatched.
-      if (this.enabled && period > 0 && state.section === 'drop' && !this.burst &&
+      if (this.enabled && this.onDrop && period > 0 && state.section === 'drop' && !this.burst &&
         (state.beatConfidence >= STROBE_MIN_BEAT_CONFIDENCE || predicted) && gate.canStart() && this.fits(now, prior, 2)) {
         const start = state.dropTime;
         this.burst = { start, end: start + BURST_BEATS * period, period, next: 0, prior, made: [], dark: false };
         out.started = this.burst.end;
       }
+    }
+
+    if ((this.requested || this.held) && !this.burst && this.enabled && state.bpm > 0) {
+      const period = 60 / state.bpm;
+      const since = Math.max(0, now - state.lastBeatTime) % period;
+      const start = since <= MANUAL_LATE ? now - since : now - since + period;
+      const prior = gate.recent().slice();
+      if (gate.canStart() && this.fits(Math.max(now, start), prior, 2)) {
+        this.burst = { start, end: start + BURST_BEATS * period, period, next: 0, prior, made: [], dark: false };
+        out.started = this.burst.end;
+      }
+      this.requested = false;
     }
 
     const b = this.burst;

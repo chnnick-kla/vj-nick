@@ -2,10 +2,14 @@
 html, body { margin: 0; height: 100%; background: #000; color: #eee; overflow: hidden; }
 #start { position: fixed; inset: 0; display: grid; place-content: center; gap: 16px; text-align: center; }
 #start h1 { margin: 0; font-size: 48px; letter-spacing: 0.1em; }
-#start-btn { font-size: 20px; padding: 12px 32px; border-radius: 8px; border: 0; background: #f5a; color: #000; cursor: pointer; }
+#start-btn, #visuals-btn { font-size: 20px; padding: 12px 32px; border-radius: 8px; border: 0; background: #f5a; color: #000; cursor: pointer; }
+#start .row { display: flex; gap: 12px; justify-content: center; }
+#start .secondary { background: #333; color: #eee; }
+#start .small { font-size: 13px; color: #999; }
+#start kbd, #hud kbd { font: 12px ui-monospace, monospace; border: 1px solid #555; border-radius: 3px; padding: 0 4px; }
 #controls { position: fixed; right: 12px; top: 12px; display: flex; gap: 8px; align-items: center;
   background: rgba(0,0,0,.6); padding: 8px; border-radius: 8px; font-size: 13px; }
-#error { color: #f66; position: fixed; bottom: 12px; left: 12px; }
+#error { color: #f66; position: fixed; bottom: 12px; right: 12px; }
 #debug { position: fixed; left: 12px; top: 12px; font: 12px ui-monospace, monospace; }
 #debug .head { display: flex; gap: 12px; align-items: baseline; background: rgba(0,0,0,.6); padding: 6px 8px; }
 #debug .bpm { font-size: 24px; font-weight: bold; color: #fff; min-width: 140px; }
@@ -37,3 +41,19 @@ body.ui-hidden #controls, body.ui-hidden #debug, body.ui-hidden #custom { displa
   opacity: 1; transition: opacity 0.6s ease 1.5s; }
 #hint.fade { opacity: 0; }
 #controls button[aria-pressed="true"] { background: #f5a; color: #000; }
+#hud { position: fixed; left: 12px; bottom: 12px; z-index: 1; font: 13px ui-monospace, monospace; color: #ccc;
+  background: rgba(0, 0, 0, 0.55); padding: 6px 10px; border-radius: 6px; pointer-events: none; max-width: calc(100vw - 48px); }
+#hud .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+#hud .mode { color: #999; }
+#hud.manual .mode { color: #f5a; font-weight: bold; }
+#hud .look { color: #fff; font-weight: bold; }
+#hud .bpm { min-width: 90px; }
+#hud .dots { display: inline-flex; gap: 4px; }
+#hud .dots span { width: 9px; height: 9px; border-radius: 50%; background: #333; }
+#hud .dots span:first-child { outline: 1px solid #555; }
+#hud .dots span.on { background: #f5a; }
+#hud .flags { color: #8cf; }
+#hud .build { height: 4px; background: #222; margin-top: 5px; border-radius: 2px; overflow: hidden; }
+#hud .build div { height: 100%; background: linear-gradient(90deg, #f5a, #fff); }
+#hud .keys { margin: 6px 0 0; font: 11px/1.5 ui-monospace, monospace; color: #999; white-space: pre-wrap; }
+body.hud-hidden #hud { display: none; }

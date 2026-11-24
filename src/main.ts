@@ -3,6 +3,8 @@ import { InputRecorder } from './audio/recorder.ts';
 import { advanceTo, applyFrame, musicState, resetMusicState } from './state/musicState.ts';
 import { runDemoClock } from './state/demoClock.ts';
 import { DebugOverlay } from './ui/debug.ts';
+import { Hud } from './ui/hud.ts';
+import { ManualController } from './manual/controller.ts';
 import { download } from './ui/download.ts';
 import { CustomPanel } from './ui/customPanel.ts';
 import { toggleFullscreen, toggleUi } from './ui/output.ts';
@@ -13,9 +15,11 @@ import { SCENES } from './visuals/scenes/index.ts';
 import './style.css';
 
 // Dev URL params: ?demo=128 runs a fake beat clock instead of audio (&build=0.8 fakes a buildup,
-// &story=1 cycles calm/build/drop/breakdown); ?scene=tunnel picks (and locks) a scene; &strobe=1 turns the strobe on.
+// &story=1 cycles calm/build/drop/breakdown); ?scene=tunnel picks (and locks) a scene; &strobe=1 turns the strobe on;
+// ?auto=1 starts in auto mode (the default is the manual VJ mode; the demo clock implies auto).
 const params = new URLSearchParams(location.search);
 const demoBpm = Number(params.get('demo')) || 0;
+const startAuto = params.get('auto') === '1' || demoBpm > 0;
 const demoBuild = Number(params.get('build')) || 0;
 const demoStory = params.get('story') === '1';
 
@@ -51,19 +55,37 @@ const customPanel = new CustomPanel(renderer, {
   size: () => renderer.drawingSize,
   mouse,
 });
-customPanel.onChange = () => syncAuto();
+customPanel.onChange = () => {
+  manual.scenesChanged();
+  syncAuto();
+};
 $<HTMLButtonElement>('#custom-btn').onclick = () => customPanel.toggle();
 const sceneParam = params.get('scene');
 if (sceneParam) renderer.setSceneByName(sceneParam);
 $<HTMLButtonElement>('#hide-btn').onclick = () => toggleUi(true);
 
+const manual = new ManualController(renderer, SCENES.length);
+const hud = new Hud();
+const modeBtn = $<HTMLButtonElement>('#mode-btn');
+/** Auto mode's strobe toggle (manual mode fires bursts with S instead). */
+let autoStrobe = false;
+
 const strobeBtn = $<HTMLButtonElement>('#strobe-btn');
 const blackoutBtn = $<HTMLButtonElement>('#blackout-btn');
 const autoBtn = $<HTMLButtonElement>('#auto-btn');
 function setStrobe(on: boolean) {
-  renderer.strobe.enabled = on;
-  strobeBtn.setAttribute('aria-pressed', String(on));
-  strobeBtn.textContent = `Strobe ${on ? 'on' : 'off'}`;
+  autoStrobe = on;
+  if (!manual.enabled) renderer.strobe.enabled = on;
+  strobeBtn.setAttribute('aria-pressed', String(on && !manual.enabled));
+  strobeBtn.textContent = manual.enabled ? 'Strobe (S)' : `Strobe ${on ? 'on' : 'off'}`;
+}
+function setManual(on: boolean) {
+  manual.setEnabled(on, autoStrobe);
+  modeBtn.textContent = on ? 'Manual' : 'Auto';
+  modeBtn.setAttribute('aria-pressed', String(on));
+  autoBtn.disabled = on;
+  setStrobe(autoStrobe);
+  syncAuto();
 }
 function setBlackout(on: boolean) {
   renderer.blackout = on;
@@ -73,8 +95,9 @@ function syncAuto() {
   autoBtn.setAttribute('aria-pressed', String(!renderer.director.sceneLocked));
 }
 setStrobe(params.get('strobe') === '1');
-syncAuto();
-strobeBtn.onclick = () => setStrobe(!renderer.strobe.enabled);
+setManual(!startAuto);
+strobeBtn.onclick = () => (manual.enabled ? renderer.strobe.trigger() : setStrobe(!autoStrobe));
+modeBtn.onclick = () => setManual(!manual.enabled);
 blackoutBtn.onclick = () => setBlackout(!renderer.blackout);
 autoBtn.onclick = () => {
   renderer.autoScene();
@@ -124,7 +147,7 @@ function saveRecording() {
 recordBtn.onclick = () => (recorder.active ? stopRecording() : startRecording());
 
 // Exposed for Playwright and console poking.
-(window as unknown as { __drop: unknown }).__drop = { musicState, debug, input, renderer, recorder };
+(window as unknown as { __drop: unknown }).__drop = { musicState, debug, input, renderer, recorder, manual };
 
 /** Device list; while a file plays, a selected "File: name" entry shows that instead. */
 async function refreshDevices() {
@@ -154,19 +177,44 @@ async function useMic(deviceId?: string) {
   await refreshDevices(); // labels and real ids appear once permission is granted
 }
 
+let running = false;
+/** Hide the start screen and start drawing (once). */
+function showApp() {
+  startScreen.hidden = true;
+  $('#controls').hidden = false;
+  if (running) return;
+  running = true;
+  // The performer has the HUD; the analysis overlay is for auto mode and debugging (D shows it).
+  debug.el.hidden = manual.enabled;
+  $('#app').append(debug.el, hud.el);
+  requestAnimationFrame(loop);
+}
+let audioStarted = false;
+async function startAudio() {
+  await input.init();
+  audioStarted = true;
+  audioBtn.hidden = true;
+  showApp();
+  await useMic();
+}
+const audioBtn = $<HTMLButtonElement>('#audio-btn');
 startBtn.onclick = async () => {
   startBtn.disabled = true;
   try {
-    await input.init();
-    startScreen.hidden = true;
-    $('#app').append(debug.el);
-    $('#controls').hidden = false;
-    requestAnimationFrame(loop);
-    await useMic();
+    await startAudio();
   } catch (e) {
     errorEl.textContent = `Could not start audio: ${(e as Error).message}`;
     startBtn.disabled = false;
   }
+};
+// Visuals only: the manual VJ needs no audio (taps set the tempo). Audio can be added later.
+$<HTMLButtonElement>('#visuals-btn').onclick = () => {
+  if (!manual.enabled) setManual(true);
+  audioBtn.hidden = false;
+  showApp();
+};
+audioBtn.onclick = () => {
+  startAudio().catch((e) => (errorEl.textContent = `Could not start audio: ${(e as Error).message}`));
 };
 sourceSel.onchange = () => {
   if (sourceSel.value !== 'file') void useMic(sourceSel.value);
@@ -187,29 +235,61 @@ fileInput.onchange = async () => {
 };
 gainInput.oninput = () => input.setGain(Number(gainInput.value));
 
+const typing = (e: Event) =>
+  e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement;
+/** H: controls+debug hidden (HUD stays) -> everything hidden -> everything back. */
+function cycleUi() {
+  const ui = document.body.classList.contains('ui-hidden');
+  const hudOff = document.body.classList.contains('hud-hidden');
+  if (!ui) toggleUi(true);
+  else if (!hudOff) document.body.classList.add('hud-hidden');
+  else {
+    document.body.classList.remove('hud-hidden');
+    toggleUi(false);
+  }
+}
 window.addEventListener('keydown', (e) => {
-  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) return;
+  if (typing(e)) return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === 'Tab') {
+    e.preventDefault();
+    if (!e.repeat) setManual(!manual.enabled);
+    return;
+  }
+  if (manual.enabled && running && manual.keyDown(e)) {
+    e.preventDefault(); // Space would scroll or press a focused button
+    return;
+  }
+  if (e.repeat) return;
+  if (e.key === '/' || e.key === '?') hud.toggleKeys();
   if (e.key === 'c' || e.key === 'C') customPanel.toggle();
   if (e.key === 'm' || e.key === 'M') debug.mark();
   if (e.key === 'd' || e.key === 'D') debug.el.hidden = !debug.el.hidden;
   if (e.key === 'f' || e.key === 'F') toggleFullscreen();
-  if (e.key === 'h' || e.key === 'H') toggleUi();
+  if (e.key === 'h' || e.key === 'H') cycleUi();
   if (e.key === 'r' || e.key === 'R') (recorder.active ? stopRecording() : startRecording());
-  if (e.key === 's' || e.key === 'S') setStrobe(!renderer.strobe.enabled);
   if (e.key === 'b' || e.key === 'B') setBlackout(!renderer.blackout);
-  if (e.key === 'a' || e.key === 'A') renderer.autoScene();
-  const n = Number(e.key);
-  if (n >= 1 && n <= renderer.scenes.length) renderer.setScene(n - 1);
+  if (!manual.enabled) {
+    if (e.key === 's' || e.key === 'S') setStrobe(!autoStrobe);
+    if (e.key === 'a' || e.key === 'A') renderer.autoScene();
+    const n = Number(e.key);
+    if (n >= 1 && n <= renderer.scenes.length) renderer.setScene(n - 1);
+  }
   syncAuto();
+});
+window.addEventListener('keyup', (e) => {
+  if (manual.enabled && manual.keyUp(e)) e.preventDefault();
+});
+// Keyups never arrive once focus leaves: release a held build / strobe instead of leaving it stuck.
+window.addEventListener('blur', () => manual.releaseAll());
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) manual.releaseAll();
 });
 $('#fullscreen-btn').onclick = toggleFullscreen;
 
 if (demoBpm) {
-  startScreen.hidden = true;
-  $('#app').append(debug.el);
   debug.source = `demo clock ${demoBpm} BPM`;
-  requestAnimationFrame(loop);
+  showApp();
 }
 
 let lastFrame = performance.now();
@@ -217,9 +297,23 @@ function loop(now: number) {
   const dt = now - lastFrame;
   lastFrame = now;
   debug.fps += 0.05 * (1000 / Math.max(1, dt) - debug.fps);
+  const audioRunning = audioStarted && input.sourceLabel !== '';
   if (demoBpm) runDemoClock(demoBpm, now / 1000, demoBuild, demoStory);
-  else advanceTo(input.visualTime());
+  else if (manual.enabled) {
+    if (audioRunning) advanceTo(input.visualTime()); // levels and spectrum still come from the audio
+    manual.update(musicState, now / 1000, audioRunning);
+  } else advanceTo(input.visualTime());
   renderer.render(musicState, dt / 1000);
+  hud.update({
+    manual: manual.enabled,
+    label: manual.enabled ? manual.label : renderer.sceneName.toUpperCase(),
+    state: musicState,
+    locked: manual.enabled ? manual.performer.tapped : musicState.beatConfidence >= 0.7,
+    roundBpm: manual.performer.tempo.roundBpm,
+    build: manual.enabled && manual.performer.building ? manual.performer.buildProgressAt(now / 1000) : -1,
+    strobeActive: renderer.strobe.flashes.length > 0,
+    camera: '',
+  });
   debug.scene = renderer.sceneName;
   debug.gate = renderer.beatGate.value;
   debug.palette = renderer.paletteName;

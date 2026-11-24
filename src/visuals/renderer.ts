@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Director, type DirectorFrame } from '../director/director.ts';
-import type { MusicState } from '../state/musicState.ts';
+import type { MusicState, Section } from '../state/musicState.ts';
 import { BeatGate } from './beatGate.ts';
 import { FlashLimiter } from './flashLimiter.ts';
 import { PALETTES, toneColors, type Rgb } from './palettes.ts';
@@ -11,6 +11,15 @@ import { Strobe } from './strobe.ts';
 const BLACKOUT_TAU = 0.08;
 /** Output brightness lost at full inhale (pre-drop break), so the drop lands from near-dark. */
 const INHALE_DIM = 0.6;
+
+/** A scene the renderer can show. `sections: []` keeps the auto director from ever picking it (camera). */
+export interface SceneEntry {
+  name: string;
+  create: SceneFactory;
+  /** Looks it has for the manual VJ's 1-9 keys (default 1). */
+  variants?: number;
+  sections?: readonly Section[];
+}
 
 /**
  * Owns the WebGL canvas, the active scene and the output chain:
@@ -37,10 +46,12 @@ export class Renderer {
   private readonly strobeColor = new THREE.Color(1, 1, 1);
   /** Last director output, for the debug overlay. */
   frame: DirectorFrame | null = null;
+  /** Manual VJ: the look (variation) to show, instead of the director's cue. */
+  variationOverride: number | null = null;
 
   constructor(
     container: HTMLElement,
-    readonly scenes: { name: string; create: SceneFactory }[],
+    readonly scenes: SceneEntry[],
   ) {
     this.gl = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
     this.gl.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -49,7 +60,7 @@ export class Renderer {
     this.canvas.id = 'output';
     container.prepend(this.canvas);
     this.post = new PostChain(this.gl);
-    this.director = new Director({ sceneCount: scenes.length });
+    this.director = new Director({ sceneCount: scenes.length, sceneSections: scenes.map((e) => e.sections) });
     window.addEventListener('resize', () => this.resize());
     this.resize();
   }
@@ -78,14 +89,14 @@ export class Renderer {
   }
 
   /** Add a scene (custom shaders). Returns its index. */
-  addScene(entry: { name: string; create: SceneFactory }) {
+  addScene(entry: SceneEntry) {
     this.scenes.push(entry);
-    this.director.setSceneCount(this.scenes.length);
+    this.syncDirector();
     return this.scenes.length - 1;
   }
 
   /** Swap a scene's factory (an edited custom shader); rebuilt at once if it is showing. */
-  replaceScene(index: number, entry: { name: string; create: SceneFactory }) {
+  replaceScene(index: number, entry: SceneEntry) {
     if (index < 0 || index >= this.scenes.length) return;
     this.scenes[index] = entry;
     if (index === this.activeIndex) {
@@ -106,7 +117,7 @@ export class Renderer {
     } else if (index < this.activeIndex) this.activeIndex--;
     if (this.director.sceneIndex === index) this.director.sceneIndex = 0;
     else if (this.director.sceneIndex > index) this.director.sceneIndex--;
-    this.director.setSceneCount(this.scenes.length);
+    this.syncDirector();
   }
 
   /** The raw WebGL2 context (compile checks for custom shaders). */
@@ -137,7 +148,7 @@ export class Renderer {
     this.active.beatAmount = this.beatGate.update(state, dt) * this.limiter.pulseScale() * f.beatScale;
     this.active.flowAmount = f.intensity;
     this.active.subdivision = f.subdivision;
-    this.active.variation = f.variation;
+    this.active.variation = this.variationOverride ?? f.variation;
     this.active.colorStep = f.colorStep;
     this.active.inhale = f.inhale;
     this.active.update(state, dt);
@@ -174,6 +185,10 @@ export class Renderer {
   /** Draw calls etc. of the last frame, for the debug overlay and perf checks. */
   get stats() {
     return { calls: this.gl.info.render.calls, triangles: this.gl.info.render.triangles };
+  }
+
+  private syncDirector() {
+    this.director.setSceneCount(this.scenes.length, this.scenes.map((e) => e.sections));
   }
 
   private show(index: number) {
