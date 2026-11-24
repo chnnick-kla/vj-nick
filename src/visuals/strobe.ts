@@ -66,6 +66,7 @@ export class Strobe {
   private held = false;
   /** Manual: the beat a requested burst will start on (bursts are created only when it arrives). */
   private pendingStart = -1;
+  private flashRequested = false;
   /** A refused tap retries on the following beats until this time (one bar), re-checking the budget each time. */
   private retryUntil = -1;
   /** Blink onset times (for tests and the debug overlay). */
@@ -78,6 +79,10 @@ export class Strobe {
     start: number; end: number; period: number; next: number; prior: readonly number[]; made: Transition[];
     /** The scene has gone dark (after the first blink, so its "off" doubles as the scene going dark). */
     dark: boolean;
+    /** Blinks in this burst (BURST_BEATS, or 1 for a live single flash). */
+    beats: number;
+    /** The scene drops to STROBE_BASE between blinks (bursts); a single flash leaves it alone. */
+    darken: boolean;
   } | null = null;
   private onUntil = -Infinity;
 
@@ -92,6 +97,11 @@ export class Strobe {
     if (!this.burst) this.requested = true;
   }
 
+  /** Live mode: one flash on the next frame (if the 3 flashes/s budget has room), then the scene as it was. */
+  flash() {
+    this.flashRequested = true;
+  }
+
   /** Manual: the key was let go. A tap still fires its one burst (keyup often lands before the next frame). */
   untrigger() {
     this.held = false;
@@ -102,6 +112,7 @@ export class Strobe {
    * (AudioContext time), so a burst or transition history from one is meaningless on the other.
    */
   reset() {
+    this.flashRequested = false;
     this.held = false;
     this.requested = false;
     this.pendingStart = -1;
@@ -132,7 +143,7 @@ export class Strobe {
       if (this.enabled && this.onDrop && period > 0 && state.section === 'drop' && !this.burst &&
         (state.beatConfidence >= STROBE_MIN_BEAT_CONFIDENCE || predicted) && gate.canStart() && this.fits(now, prior, 2)) {
         const start = state.dropTime;
-        this.burst = { start, end: start + BURST_BEATS * period, period, next: 0, prior, made: [], dark: false };
+        this.burst = { start, end: start + BURST_BEATS * period, period, next: 0, prior, made: [], dark: false, beats: BURST_BEATS, darken: true };
         out.started = this.burst.end;
       }
     }
@@ -151,10 +162,20 @@ export class Strobe {
       const period = state.bpm > 0 ? 60 / state.bpm : 0;
       const prior = gate.recent().slice();
       if (this.enabled && period > 0 && gate.canStart() && this.fits(now, prior, 2)) {
-        this.burst = { start, end: start + BURST_BEATS * period, period, next: 0, prior, made: [], dark: false };
+        this.burst = { start, end: start + BURST_BEATS * period, period, next: 0, prior, made: [], dark: false, beats: BURST_BEATS, darken: true };
         out.started = this.burst.end;
       } else if (period > 0 && start + period < this.retryUntil) {
         this.pendingStart = start + period; // no room yet (e.g. the limiter is still damping a drop): next beat
+      }
+    }
+
+    if (this.flashRequested) {
+      // Live: one blink right now, on top of the scene, then straight back. No room in the budget = no flash.
+      this.flashRequested = false;
+      const prior = gate.recent().slice();
+      if (this.enabled && !this.burst && gate.canStart() && this.fits(now, prior, 2)) {
+        this.burst = { start: now, end: now + FLASH_ON_SECONDS + 0.02, period: 1, next: 0, prior, made: [], dark: false, beats: 1, darken: false };
+        out.started = this.burst.end;
       }
     }
 
@@ -170,7 +191,7 @@ export class Strobe {
 
     out.active = true;
     const beat = Math.floor((now - b.start) / b.period + 1e-6);
-    if (beat >= b.next && beat < BURST_BEATS) {
+    if (beat >= b.next && beat < b.beats) {
       b.next = beat + 1;
       if (this.fits(now, b.prior, 2)) {
         this.flashes.push(now);
@@ -179,7 +200,7 @@ export class Strobe {
         this.push({ time: this.onUntil, dir: -1 });
       }
     }
-    if (!b.dark && !b.made.length && beat >= 1 && this.fits(now, b.prior, 1)) {
+    if (b.darken && !b.dark && !b.made.length && beat >= 1 && this.fits(now, b.prior, 1)) {
       // The first blink had no room: the scene just goes dark (a transition of its own) once that fits.
       b.dark = true;
       this.push({ time: now, dir: -1 });
@@ -187,7 +208,7 @@ export class Strobe {
     out.overlay = now < this.onUntil ? 1 : 0;
     // The scene goes dark when the first blink ends: that blink's "off" is the scene going dark, so the
     // burst costs no extra transition (and all 4 blinks fit in the 3-flashes/s budget at 120-174 BPM).
-    if (!out.overlay && b.made.length) b.dark = true;
+    if (b.darken && !out.overlay && b.made.length) b.dark = true;
     out.scene = b.dark ? STROBE_BASE : 1;
     return out;
   }

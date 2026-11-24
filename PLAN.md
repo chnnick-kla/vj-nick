@@ -167,6 +167,15 @@ original plan, "As built" lists what changed while building it.
 - **Strobe:** `Strobe.onDrop` (auto) vs `trigger(held)` (manual). Starts on the beat just gone (within 120 ms) or the next; refused requests are dropped, not queued.
 - **Tests:** unit `tap-tempo`, `performer`, `deck`, `strobe-manual`; e2e `manual`, `looks` (every look lit + screenshots), `camera` (canvas-stream webcam), `real-track` (local only: a manual session over Same LA). The existing e2e specs now open `?auto=1`.
 
+**Live mode (2026-11-24, user request): a third mode keyed purely off the VJ's presses.** `L` toggles it inside manual (or `?live=1`); the mode button cycles Manual -> Live -> Auto. The HUD says LIVE · NO CLOCK.
+- **Space = one hit on its keydown** (no keyup wait, no beat quantize): the pulse is at full on the next frame (e2e-checked), plays out over 0.42 s, then the visuals rest. Nothing repeats on its own: `lastBeatTime` follows the phase so no scene extrapolates another beat. Each press is one "beat" for scene steps and the director (4 presses = a bar). beatConfidence is 1 throughout, so the beat gate never fades a hit in.
+- **S = one flash** on the next frame (`Strobe.flash()`: a 1-blink burst that leaves the scene alone), then normal. Still inside the 3 flashes/s budget: a press with no room is skipped, not delayed (late flashes would feel wrong).
+- **Hold = build, release = drop at once** (no grid to land on, no inhale). No snare-roll ladder in a live build: it would run on a clock the VJ isn't playing; the build is the rising tension. The release is the "1" of the drop's bar.
+- Taps in live mode never touch the tapped tempo: L back to the clock resumes it.
+- **Safety:** fast drumming makes beat pulses that can exceed 3 flashes/s; the output-wide limiter softens them (e2e: 8 presses/s stays <= 3 measured). Motion keeps up; brightness pulses get gentler.
+
+**Next (agreed with the user): pop-out output window.** A second window (`window.open`) on the projector shows only the visuals, while the laptop window keeps the controls and HUD. Plan: the main window keeps input, performer and director and sends `musicState` plus the frame cues each frame over a `BroadcastChannel` (or a `SharedWorker`). The pop-out runs its own Renderer (scenes need a GL context per window) and follows the cues. Camera frames would need to stream across (or the camera opens in the pop-out). The flash limiter must measure the pop-out's output. Keep keyboard focus in the main window.
+
 **Decisions (user, 2026-11-23):**
 - **Tab** switches between Auto and Manual. Manual is the default. Auto (the current detector + director) stays available.
 - **Q / W / E** pick the mode: shapes, tunnel, camera. **1–9** then pick a variant of the active mode. **S** stays strobe, **C** stays the custom panel.

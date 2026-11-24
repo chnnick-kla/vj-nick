@@ -2,6 +2,8 @@ import type { MusicState } from '../state/musicState.ts';
 
 export interface HudInfo {
   manual: boolean;
+  /** Live mode: no clock, presses are the beat. */
+  live: boolean;
   /** "SHAPES 3" etc. (manual) or the scene name (auto). */
   label: string;
   state: Readonly<MusicState>;
@@ -16,10 +18,10 @@ export interface HudInfo {
   camera: string;
 }
 
-const KEYS = `SPACE tap = tempo · hold = build · release = drop
+const KEYS = `SPACE tap = tempo (LIVE: each press = a hit) · hold = build · release = drop
 Q shapes · W tunnel · E camera · T custom · again / 1-9 = look
-S strobe · [ ] nudge beat · - = BPM · 0 whole BPM · ⌫ clear tempo
-B blackout · F fullscreen · H hide UI · / keys · TAB auto/manual`;
+S strobe (LIVE: one flash) · [ ] nudge beat · - = BPM · 0 whole BPM · ⌫ clear tempo
+L live on/off · B blackout · F fullscreen · H hide UI · / keys · TAB auto/manual`;
 
 /**
  * The performer's corner readout (PLAN.md Phase 7): mode, look, BPM with a 4-dot bar counter, build bar,
@@ -67,17 +69,19 @@ export class Hud {
   update(h: HudInfo) {
     const s = h.state;
     const beatInBar = s.bpm > 0 ? Math.floor(s.barPhase * 4) : -1;
-    const bpmText = s.bpm > 0 ? `${s.bpm.toFixed(h.roundBpm ? 0 : 1)} BPM${h.locked ? '' : '?'}${h.snapped ? ' ♪' : ''}` : '— BPM';
+    const bpmText = h.live ? 'NO CLOCK' : s.bpm > 0 ? `${s.bpm.toFixed(h.roundBpm ? 0 : 1)} BPM${h.locked ? '' : '?'}${h.snapped ? ' ♪' : ''}` : '— BPM';
     const flags = [s.section.toUpperCase(), h.strobeActive ? 'STROBE' : '', h.camera].filter(Boolean).join(' · ');
     const buildPct = h.build >= 0 ? Math.round(h.build * 100) : -1;
-    const key = `${h.manual}|${h.label}|${bpmText}|${beatInBar}|${h.locked}|${flags}|${buildPct}`;
+    // Live: the dot lights on each hit and goes out as its pulse plays out.
+    const lit = h.live ? (s.beatPulse > 0.3 ? beatInBar : -1) : h.locked ? beatInBar : -1;
+    const key = `${lit}|${h.live}|${h.manual}|${h.label}|${bpmText}|${beatInBar}|${h.locked}|${flags}|${buildPct}`;
     if (key === this.last) return;
     this.last = key;
-    this.mode.textContent = h.manual ? 'MANUAL' : 'AUTO';
+    this.mode.textContent = h.live ? 'LIVE' : h.manual ? 'MANUAL' : 'AUTO';
     this.el.classList.toggle('manual', h.manual);
     this.look.textContent = h.label;
     this.bpm.textContent = bpmText;
-    this.dots.forEach((d, i) => d.classList.toggle('on', i === beatInBar && h.locked));
+    this.dots.forEach((d, i) => d.classList.toggle('on', i === lit));
     this.flags.textContent = flags;
     this.build.hidden = buildPct < 0;
     this.buildFill.style.width = `${Math.max(0, buildPct)}%`;

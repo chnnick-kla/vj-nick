@@ -22,6 +22,7 @@ const NUDGE_BPM = 0.1;
  *   S            strobe burst (one bar on the beat; hold = keep going), max 3 flashes/s
  *   [ ]          nudge the beat -/+10 ms (Shift: 50 ms)    - =   BPM -/+0.1 (Shift: 1)
  *   0            whole-number BPM on/off                    Backspace  forget the tempo
+ *   L            live mode on/off: no beat clock, every Space press is one hit and every S press one flash
  */
 export class ManualController {
   readonly performer = new Performer();
@@ -107,7 +108,11 @@ export class ManualController {
     const tempo = this.performer.tempo;
     switch (e.code) {
       case 'KeyS':
-        this.renderer.strobe.trigger(true);
+        if (this.performer.live) this.renderer.strobe.flash();
+        else this.renderer.strobe.trigger(true);
+        return true;
+      case 'KeyL':
+        this.setLive(!this.performer.live, t);
         return true;
       case 'BracketLeft':
         tempo.nudgePhase(-NUDGE_PHASE * (e.shiftKey ? 5 : 1));
@@ -142,6 +147,12 @@ export class ManualController {
       return true;
     }
     return false;
+  }
+
+  /** Live mode (keyed purely off the VJ's presses) vs the beat clock. */
+  setLive(on: boolean, t = performance.now() / 1000) {
+    this.performer.setLive(on, t);
+    this.renderer.strobe.reset();
   }
 
   /** Window blur / hidden tab: keyups may never arrive, so release everything held. */

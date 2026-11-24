@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { musicState, type MusicState } from '../../src/state/musicState.ts';
-import { DEFAULT_BPM, DROP_BARS, HOLD_SECONDS, LATE_RELEASE, nearestBuildBars, Performer } from '../../src/manual/performer.ts';
+import { DEFAULT_BPM, DROP_BARS, HOLD_SECONDS, LATE_RELEASE, LIVE_PULSE_SECONDS, nearestBuildBars, Performer } from '../../src/manual/performer.ts';
 import { Director } from '../../src/director/director.ts';
 
 const P = 60 / 128;
@@ -343,3 +343,87 @@ describe('Performer: the grid changes during the inhale', () => {
   });
 });
 
+
+describe('Performer: live mode (no clock, presses are the beat)', () => {
+  function live() {
+    const p = new Performer();
+    p.setLive(true, 0);
+    return p;
+  }
+  const press = (p: Performer, t: number, up = 0.05) => {
+    p.spaceDown(t);
+    p.update(t + up / 2);
+    p.spaceUp(t + up);
+  };
+
+  it('nothing pulses until the first press', () => {
+    const f = run(live(), 0, 3);
+    expect(Math.max(...f.map((x) => x.beatPulse))).toBe(0);
+  });
+
+  it('a press is a hit on its keydown: full pulse at once, played out within a beat, then rest (no repeats)', () => {
+    const p = live();
+    p.spaceDown(1); // keydown only: no waiting for the keyup
+    const s = state();
+    p.update(1);
+    p.write(s, 1);
+    expect(s.beatPulse).toBeCloseTo(1, 6);
+    p.spaceUp(1.05);
+    const f = run(p, 1.01, 5);
+    const later = f.filter((x) => x.time > 1 + LIVE_PULSE_SECONDS);
+    expect(Math.max(...later.map((x) => x.beatPulse))).toBeLessThan(0.01);
+    // nothing downstream sees another beat: index and lastBeatTime extrapolate to the same beat forever
+    for (const x of later) {
+      const extrapolated = x.beatIndex + Math.floor((x.time - x.lastBeatTime) / (60 / x.bpm));
+      expect(extrapolated).toBe(f[0].beatIndex);
+    }
+    expect(f.every((x) => x.beatConfidence === 1 && x.section === 'calm')).toBe(true);
+  });
+
+  it('each press is one beat, at whatever rhythm is played; presses do not touch the tapped tempo', () => {
+    const p = live();
+    const times = [1, 1.3, 1.45, 2.2, 2.25];
+    const idx: number[] = [];
+    for (const t of times) {
+      press(p, t);
+      const s = state();
+      p.update(t + 0.06);
+      p.write(s, t + 0.06);
+      idx.push(s.beatIndex);
+    }
+    expect(idx.map((i) => i - idx[0])).toEqual([0, 1, 2, 3, 4]);
+    expect(p.tempo.grid).toBeNull();
+  });
+
+  it('hold builds (no roll ladder), release drops at once; the next 4 hits are its bar', () => {
+    const p = live();
+    press(p, 1);
+    p.spaceDown(2);
+    const b = run(p, 2, 6);
+    expect(b[b.length - 1].section).toBe('build');
+    expect(b[b.length - 1].buildProgress).toBeGreaterThan(0.2);
+    expect(b.every((x) => x.rollRate === 0 && !x.gap)).toBe(true);
+    p.spaceUp(6.003);
+    const s = state();
+    p.update(6.004);
+    p.write(s, 6.004);
+    expect(s.section).toBe('drop');
+    expect(s.dropTime).toBe(6.003);
+    press(p, 6.5);
+    p.update(6.6);
+    p.write(s, 6.6);
+    expect(Math.floor(s.barPhase * 4)).toBe(1); // second "beat" of the drop's bar (the release was the 1)
+  });
+
+  it('switching back to the clock keeps the tapped tempo', () => {
+    const p = new Performer();
+    tapIn(p, 4, 1);
+    p.setLive(true, 3);
+    press(p, 4);
+    p.setLive(false, 5);
+    const s = state();
+    p.update(5);
+    p.write(s, 5);
+    expect(s.bpm).toBeCloseTo(128, 6);
+  });
+});

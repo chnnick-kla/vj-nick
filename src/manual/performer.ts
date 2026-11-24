@@ -24,6 +24,11 @@ export const LATE_RELEASE = 0.12;
 export const DROP_BARS = 32;
 export const BUILD_BARS = [4, 8, 16, 32] as const;
 export const DEFAULT_BUILD_BARS = 8;
+/**
+ * Live mode: how long one hit's pulse takes to play out (as if it were a beat at ~143 BPM). After that the
+ * visuals rest until the next press: nothing repeats on its own.
+ */
+export const LIVE_PULSE_SECONDS = 0.42;
 /** Beat indices start here so they stay positive (the director reads a negative index as "no beat"). */
 const BEAT_BASE = 1 << 20;
 
@@ -32,6 +37,10 @@ export class Performer {
   section: Section = 'calm';
   /** Feed made-up levels (kick, hats, risers) for when no audio input is running. */
   synthLevels = true;
+  private liveFlag = false;
+  /** Live mode: space presses so far, and the last one's time. */
+  private hits = 0;
+  private lastHit = -Infinity;
   private sectionStart = 0;
   private downAt: number | null = null;
   private holding = false;
@@ -65,8 +74,32 @@ export class Performer {
     return Math.min(1, (t - this.buildStart) / (this.buildBars * this.bar()));
   }
 
+  /**
+   * Live mode: no beat clock. Every space press is a hit on its keydown (no waiting for a keyup or a beat),
+   * its pulse plays out once and the visuals rest. Hold still builds; the release drops at once.
+   */
+  get live() {
+    return this.liveFlag;
+  }
+
+  setLive(on: boolean, t: number) {
+    if (on === this.liveFlag) return;
+    this.cancel(t);
+    this.liveFlag = on;
+    if (on) this.barAnchor = this.hits;
+    else {
+      this.barAnchor = 0;
+      this.series = -1; // back on the tapped grid: its own "1"
+    }
+  }
+
   spaceDown(t: number) {
-    if (this.downAt === null) this.downAt = t;
+    if (this.downAt !== null) return;
+    this.downAt = t;
+    if (this.liveFlag) {
+      this.hits++;
+      this.lastHit = t;
+    }
   }
 
   spaceUp(t: number) {
@@ -80,7 +113,7 @@ export class Performer {
       // update() didn't run between (a hitch): it was still a hold.
       this.startBuild(at, t);
       this.release(t);
-    } else this.tempo.tap(at);
+    } else if (!this.liveFlag) this.tempo.tap(at);
   }
 
   /** Window blur / tab hidden: a hold can't be trusted to see its keyup, so drop it back to calm. */
@@ -110,6 +143,7 @@ export class Performer {
 
   /** Write the clock and section into `s` for time t (call after update). */
   write(s: MusicState, t: number) {
+    if (this.liveFlag) return this.writeLive(s, t);
     const g = this.grid();
     const period = 60 / g.bpm;
     if (this.tempo.grid && this.tempo.seriesId !== this.series) {
@@ -145,8 +179,38 @@ export class Performer {
     if (this.synthLevels) synthesize(s, t);
   }
 
+  /**
+   * Live: the "beat" is the last press. Its phase runs over LIVE_PULSE_SECONDS and then holds just short of
+   * 1, and lastBeatTime moves with it, so nothing downstream extrapolates another beat: one press, one pulse.
+   */
+  private writeLive(s: MusicState, t: number) {
+    const P = LIVE_PULSE_SECONDS;
+    const phase = this.hits > 0 ? Math.min(Math.max(0, t - this.lastHit) / P, 0.999) : 0.999;
+    s.time = t;
+    s.bpm = 60 / P;
+    s.confidence = 1;
+    s.beatConfidence = 1; // the VJ is the beat: no gate fade-in after a drop or a pause
+    s.beatIndex = BEAT_BASE + this.hits;
+    s.lastBeatTime = t - phase * P;
+    s.beatPhase = phase;
+    s.downbeatIndex = BEAT_BASE + this.barAnchor;
+    s.barPhase = (((((this.hits - this.barAnchor) % 4) + 4) % 4) + phase) / 4;
+    s.beatPulse = this.hits > 0 ? Math.exp(-phase * 6) : 0;
+    s.section = this.section;
+    s.sectionStart = this.sectionStart;
+    s.dropTime = this.dropTime;
+    const building = this.section === 'build';
+    s.buildProgress = building ? this.buildProgressAt(t) : 0;
+    s.gap = false;
+    s.expectedDrop = building ? this.buildStart + this.buildBars * this.bar() : -1;
+    // No snare-roll ladder: it would run on a clock the VJ isn't playing. The build is the rising tension.
+    s.rollRate = 0;
+    s.kickPresence = building ? 0 : 1;
+    if (this.synthLevels) synthesize(s, t);
+  }
+
   private grid() {
-    return this.tempo.grid ?? { bpm: DEFAULT_BPM, anchor: this.virtualAnchor };
+    return (!this.liveFlag && this.tempo.grid) || { bpm: DEFAULT_BPM, anchor: this.virtualAnchor };
   }
 
   private bar() {
@@ -172,6 +236,11 @@ export class Performer {
     const bars = (t - this.buildStart) / this.bar();
     // Remember real builds (2+ bars) so the next one ramps over the same length; a quick drop-now doesn't count.
     if (bars >= 2) this.lastBuildBars = nearestBuildBars(bars);
+    if (this.liveFlag) {
+      // No grid to land on: the release is the drop, and the next 4 hits are its bar.
+      this.fireDrop(t, this.hits);
+      return;
+    }
     if (!this.tapped) {
       // No grid to land on: drop now, and make this the "1" of the virtual grid.
       this.virtualAnchor = t;

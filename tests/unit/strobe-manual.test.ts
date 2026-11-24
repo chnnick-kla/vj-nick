@@ -191,3 +191,34 @@ describe('manual strobe', () => {
     expect(blinks.length).toBe(BURST_BEATS);
   });
 });
+
+describe('live single flash', () => {
+  it('one blink on the next frame, the scene untouched, then back to normal', () => {
+    const s = manualStrobe();
+    const st = state(143);
+    st.time = 5;
+    s.flash();
+    const f0 = s.update(st, { canStart: () => true, recent: () => [] });
+    expect(f0.overlay).toBe(1);
+    expect(f0.scene).toBe(1);
+    let blinks = 1;
+    let prev = 1;
+    for (let t = 5 + 1 / FPS; t < 6; t += 1 / FPS) {
+      st.time = t;
+      const f = s.update(st, { canStart: () => true, recent: () => [] });
+      expect(f.scene).toBe(1);
+      if (f.overlay && !prev) blinks++;
+      prev = f.overlay;
+    }
+    expect(blinks).toBe(1);
+  });
+
+  it('mashing S: at most 3 flashes in any 1 s', () => {
+    const s = manualStrobe();
+    const { blinks } = run(s, 143, 0, 6, (t) => {
+      if (Math.round(t * FPS) % 4 === 0) s.flash(); // 15 presses a second
+    });
+    expect(blinks.length).toBeGreaterThan(5);
+    expect(maxInWindow(blinks)).toBeLessThanOrEqual(MAX_FLASHES_PER_SECOND);
+  });
+});

@@ -21,6 +21,7 @@ import './style.css';
 const params = new URLSearchParams(location.search);
 const demoBpm = Number(params.get('demo')) || 0;
 const startAuto = params.get('auto') === '1' || demoBpm > 0;
+const startLive = params.get('live') === '1';
 const demoBuild = Number(params.get('build')) || 0;
 const demoStory = params.get('story') === '1';
 
@@ -87,7 +88,11 @@ function setManual(on: boolean) {
   // Leaving manual: its clock and section must not linger (with no audio, nothing else would overwrite them).
   if (manual.enabled && !on) resetMusicState();
   manual.setEnabled(on, autoStrobe);
-  modeBtn.textContent = on ? 'Manual' : 'Auto';
+  syncMode();
+}
+function syncMode() {
+  const on = manual.enabled;
+  modeBtn.textContent = !on ? 'Auto' : manual.performer.live ? 'Live' : 'Manual';
   modeBtn.setAttribute('aria-pressed', String(on));
   autoBtn.disabled = on;
   setStrobe(autoStrobe);
@@ -102,8 +107,23 @@ function syncAuto() {
 }
 setStrobe(params.get('strobe') === '1');
 setManual(!startAuto);
-strobeBtn.onclick = () => (manual.enabled ? renderer.strobe.trigger() : setStrobe(!autoStrobe));
-modeBtn.onclick = () => setManual(!manual.enabled);
+if (startLive && manual.enabled) manual.setLive(true);
+syncMode();
+strobeBtn.onclick = () => {
+  if (!manual.enabled) setStrobe(!autoStrobe);
+  else if (manual.performer.live) renderer.strobe.flash();
+  else renderer.strobe.trigger();
+};
+// The button cycles Manual -> Live -> Auto -> Manual (keys: L = live on/off, Tab = auto on/off).
+modeBtn.onclick = () => {
+  if (!manual.enabled) {
+    manual.setLive(false);
+    setManual(true);
+  } else if (!manual.performer.live) {
+    manual.setLive(true);
+    syncMode();
+  } else setManual(false);
+};
 blackoutBtn.onclick = () => setBlackout(!renderer.blackout);
 autoBtn.onclick = () => {
   renderer.autoScene();
@@ -268,6 +288,7 @@ window.addEventListener('keydown', (e) => {
   }
   if (manual.enabled && running && manual.keyDown(e)) {
     e.preventDefault(); // Space would scroll or press a focused button
+    if (e.code === 'KeyL') syncMode();
     return;
   }
   if (e.repeat) return;
@@ -318,6 +339,7 @@ function loop(now: number) {
   renderer.render(musicState, dt / 1000);
   hud.update({
     manual: manual.enabled,
+    live: manual.enabled && manual.performer.live,
     label: manual.enabled ? manual.label : renderer.sceneName.toUpperCase(),
     state: musicState,
     locked: manual.enabled ? manual.performer.tapped : musicState.beatConfidence >= 0.7,
