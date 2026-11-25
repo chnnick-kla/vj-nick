@@ -12,6 +12,7 @@ import { toggleFullscreen, toggleUi } from './ui/output.ts';
 import { OutputWindow, toggleFullscreenIn } from './ui/popout.ts';
 import { MidiInput } from './midi/midi.ts';
 import { MidiPanel } from './ui/midiPanel.ts';
+import { MixPanel } from './ui/mixPanel.ts';
 import { trackPointer } from './ui/pointer.ts';
 import { Renderer } from './visuals/renderer.ts';
 import { fillSoundTexture } from './visuals/custom/shadertoy.ts';
@@ -179,7 +180,7 @@ function saveRecording() {
 recordBtn.onclick = () => (recorder.active ? stopRecording() : startRecording());
 
 // Exposed for Playwright and console poking.
-(window as unknown as { __drop: unknown }).__drop = { musicState, debug, input, renderer, recorder, manual, camera: cameraSource };
+(window as unknown as { __drop: unknown }).__drop = { musicState, debug, input, renderer, recorder, manual, camera: cameraSource, get midi() { return midi; } };
 
 /** Device list; while a file plays, a selected "File: name" entry shows that instead. */
 async function refreshDevices() {
@@ -322,6 +323,7 @@ function onKeyDown(e: KeyboardEvent) {
   if (e.key === 'f' || e.key === 'F') toggleFullscreenIn(((e as UIEvent).view as Window | null)?.document ?? document);
   if (e.key === 'o' || e.key === 'O') toggleOutput();
   if (e.key === 'k' || e.key === 'K') midi.startLearn();
+  if (e.key === 'x' || e.key === 'X') mixPanel.toggle();
   if (e.key === 'h' || e.key === 'H') cycleUi();
   if (e.key === 'r' || e.key === 'R') (recorder.active ? stopRecording() : startRecording());
   if (e.key === 'b' || e.key === 'B') setBlackout(!renderer.blackout);
@@ -368,7 +370,20 @@ const midi = new MidiInput();
 const midiPanel = new MidiPanel(midi);
 $('#app').append(midiPanel.el);
 $<HTMLButtonElement>('#midi-btn').onclick = () => midiPanel.toggle();
-midi.onChange = () => midiPanel.render();
+// Mix (X or the Mix button): faders, knobs and on-screen sliders for the continuous parameters.
+const mixPanel = new MixPanel(renderer.params, midi);
+$('#app').append(mixPanel.el);
+$<HTMLButtonElement>('#mix-btn').onclick = () => mixPanel.toggle();
+midi.map.paramValue = (id) => renderer.params.norm(id);
+midi.onParam = (a) => renderer.params.setNorm(a.param, a.norm, a.id);
+renderer.params.onChange = (id) => {
+  mixPanel.sync(id);
+  mixPanel.refresh();
+};
+midi.onChange = () => {
+  midiPanel.render();
+  mixPanel.render();
+};
 midi.onAction = (a, timeStamp) => {
   // The same handlers as the keyboard; a plain object, so its time is the MIDI event's (same clock as ours).
   const e = {
@@ -441,7 +456,7 @@ function loop(now: number) {
     snapped: manual.enabled && manual.performer.tempo.snapped,
     build: manual.enabled && manual.performer.building ? manual.performer.buildProgressAt(now / 1000) : -1,
     strobeActive: renderer.strobe.flashes.length > 0,
-    camera: [manual.enabled ? manual.cameraLabel : '', midiPanel.learnText].filter(Boolean).join(' · '),
+    camera: [manual.enabled ? manual.cameraLabel : '', midiPanel.learnText, renderer.params.summary()].filter(Boolean).join(' · '),
   });
   debug.scene = renderer.sceneName;
   debug.gate = renderer.beatGate.value;

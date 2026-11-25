@@ -195,7 +195,50 @@ original plan, "As built" lists what changed while building it.
 - Unplugging a device, or focus leaving the app, sends keyups for held controls, so there is no stuck build.
 - Bindings live in localStorage (`drop.midi.bindings`). MIDI starts silently on load if permission was already granted; otherwise on K or the MIDI button.
 - Files: `src/midi/map.ts` (pure), `src/midi/midi.ts` (Web MIDI), `src/ui/midiPanel.ts`. Tests: `tests/unit/midi-map.test.ts`, `tests/e2e/midi.spec.ts` (fake controller).
-- Ideas not built: MIDI clock (0xF8) as a tempo source, faders for continuous values (intensity, gain), pad LEDs showing the mode.
+- Ideas not built: MIDI clock (0xF8) as a tempo source, pad LEDs showing the mode. (Faders: see Phase 8.)
+
+## Phase 8: Mix parameters, faders and knobs (built 2026-11-24, branch `faders`)
+
+The user asked how faders and knobs would work in a web app, then said "make a plan, grill yourself, and build everything". Web MIDI already delivers every CC; until now a CC only acted as a button (pressed at >= 64). Now a CC can drive a continuous parameter instead.
+
+**Parameters** (`src/params.ts`). They are applied by the renderer and the post chain, so they work on every scene, custom shaders included:
+
+| Param | Range (default) | Where it acts |
+|---|---|---|
+| Master | 0–100% (100%) | Whole output, strobe included (a master fader is the output level) |
+| Hue | 0–360° (0°) | Scene colour, rotated about the grey axis |
+| Speed | 0.25–4× (1×), exponential, so the centre is 1× | The scene's dt (continuous motion; beat pulses stay on the beat). Capped at 0.25 s per frame |
+| Pulse | 0–100% (100%) | Beat-pulse strength (`beatAmount`) |
+| Trails | 0–100% (0%) | Feedback: `max(frame, previous × decay)`. The time constant is 0.8 s × value², so the lower half of the fader is subtle. Paused during a strobe burst, so the gaps stay dark |
+| RGB split | 0–100% (0%) | Red and blue sampled up to 1.5% of the width apart |
+| Zoom | 1–2× (1×) | Scene sampled about the centre |
+
+- Hue, split, zoom and trails touch only the scene. The strobe and the drop flash keep their own colour.
+- Values are stored as fader positions (0..1) and smoothed with a 40 ms time constant, which hides 7-bit steps.
+- Values are **not saved**: each load starts at the defaults, a known state for a gig. MIDI bindings are saved.
+
+**Mix panel** (X or the Mix button, `src/ui/mixPanel.ts`).
+- One slider per parameter. Double-click a slider or its name to reset it. Reset all and Close buttons.
+- The HUD lists every parameter that is off its default.
+- Each row has a MIDI button: click it, then move a fader or knob to bind it. Notes are ignored for parameters.
+- The row lists the bound controls, each with a mode select and ✕. A CC is either a key or a parameter; binding it again replaces the old binding.
+
+**MIDI behaviour** (`src/midi/map.ts`).
+- **Pickup (soft takeover)** for absolute controls. A control does nothing until it comes within 1.5/127 of the value, or crosses it between two messages. This applies after learning, after a reload, and after anything else moves the parameter (the mouse, reset, another control). The panel shows "move to pick up" meanwhile.
+- **Endless encoders are detected.** An absolute control only sends on change, so the same value three times in a row means an encoder:
+  - 1–8 or 120–127 repeated is two's complement (`rel2c`).
+  - 56–72 repeated is binary offset (`rel64`).
+  - The run that was read as positions is undone and replayed as steps.
+  - One step is 1/64 of the range.
+  - The mode can be set by hand, which stops detection.
+- Files: `src/params.ts`, `src/ui/mixPanel.ts`; changes in `src/midi/map.ts`, `src/midi/midi.ts`, `src/visuals/post.ts`, `src/visuals/renderer.ts`.
+- Tests: `tests/unit/params.test.ts`, `tests/unit/midi-map.test.ts` (faders and knobs), `tests/e2e/mix.spec.ts`.
+
+**Decided against (self-grilled):**
+- 14-bit CC (MSB/LSB pairs). Smoothing hides the 7-bit steps, and pairing adds learn complexity.
+- A strobe-rate knob. The strobe's flash count is tied to the beat grid (and to the WCAG cap in `?safe=1`).
+- Saving parameter values between loads.
+- Velocity-to-parameter on pads.
 
 **Decisions (user, 2026-11-23):**
 - **Tab** switches between Auto and Manual. Manual is the default. Auto (the current detector + director) stays available.

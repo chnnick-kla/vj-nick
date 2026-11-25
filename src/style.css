@@ -73,3 +73,21 @@ body.hud-hidden #hud { display: none; }
 #midi li.empty { color: #777; }
 #midi button[aria-pressed="true"] { background: #f5a; color: #000; }
 body.ui-hidden #midi { display: none; }
+#mix { position: fixed; left: 12px; top: 60px; z-index: 2; width: min(460px, calc(100vw - 24px)); max-height: calc(100vh - 80px);
+  overflow: auto; display: flex; flex-direction: column; gap: 8px; background: rgba(10, 10, 14, 0.92); padding: 10px;
+  border-radius: 8px; font-size: 13px; box-sizing: border-box; }
+#mix h2 { margin: 0; font-size: 14px; letter-spacing: 0.1em; }
+#mix .help { margin: 0; color: #999; }
+#mix .row { display: flex; gap: 8px; flex-wrap: wrap; }
+#mix .params { display: grid; grid-template-columns: auto 1fr 4.5em auto; gap: 4px 8px; align-items: center; }
+#mix .params label { cursor: default; user-select: none; }
+#mix .params input[type="range"] { width: 100%; min-width: 0; }
+#mix .value { font: 12px ui-monospace, monospace; text-align: right; color: #999; }
+#mix .value.off-default { color: #fff; }
+#mix .bound { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; font: 11px ui-monospace, monospace; color: #bbb;
+  margin: -2px 0 4px; }
+#mix .binding { display: inline-flex; gap: 4px; align-items: center; background: rgba(255, 255, 255, 0.06); padding: 2px 4px; border-radius: 4px; }
+#mix .binding select, #mix .binding button { font-size: 11px; padding: 0 4px; }
+#mix .pickup { color: #fc6; }
+#mix button[aria-pressed="true"] { background: #f5a; color: #000; }
+body.ui-hidden #mix { display: none; }

@@ -4,6 +4,7 @@ import type { MusicState, Section } from '../state/musicState.ts';
 import { BeatGate } from './beatGate.ts';
 import { FlashLimiter } from './flashLimiter.ts';
 import { PALETTES, toneColors, type Rgb } from './palettes.ts';
+import { Params } from '../params.ts';
 import { PostChain } from './post.ts';
 import type { SceneFactory, VisualScene } from './scenes/types.ts';
 import { Strobe } from './strobe.ts';
@@ -11,6 +12,12 @@ import { Strobe } from './strobe.ts';
 const BLACKOUT_TAU = 0.08;
 /** Output brightness lost at full inhale (pre-drop break), so the drop lands from near-dark. */
 const INHALE_DIM = 0.6;
+/** Trails at full: the previous output fades with this time constant (s). */
+const TRAIL_TAU = 0.8;
+/** RGB split at full: channel offset as a fraction of the width. */
+const SPLIT_MAX = 0.015;
+/** A scene's dt is capped here after the Speed parameter scales it. */
+const MAX_SCENE_DT = 0.25;
 
 /** A scene the renderer can show. `sections: []` keeps the auto director from ever picking it (camera). */
 export interface SceneEntry {
@@ -47,7 +54,9 @@ export class Renderer {
   /** Last director output, for the debug overlay. */
   frame: DirectorFrame | null = null;
   /** What the last frame's composite was given (tests, debug): overlay strength, scene and overall dim. */
-  readonly output = { overlay: 0, sceneDim: 1, dim: 1 };
+  readonly output = { overlay: 0, sceneDim: 1, dim: 1, trail: 0 };
+  /** Mix parameters (faders, knobs, the Mix panel): applied to every scene. */
+  readonly params = new Params();
   /** Manual VJ: the look (variation) to show, instead of the director's cue. */
   variationOverride: number | null = null;
 
@@ -151,6 +160,8 @@ export class Renderer {
   render(state: Readonly<MusicState>, dt: number) {
     dt = Math.min(dt, 0.1);
     const now = performance.now() / 1000;
+    const p = this.params;
+    p.update(dt);
     const f = (this.frame = this.director.update(state, dt));
     this.show(f.sceneIndex);
     if (!this.active) return;
@@ -163,13 +174,13 @@ export class Renderer {
     this.active.palette = this.palette;
     // Limiter first, so this frame's beat pulses are already softened if the flash budget is tight.
     const blend = this.limiter.blend(now, dt);
-    this.active.beatAmount = this.beatGate.update(state, dt) * this.limiter.pulseScale() * f.beatScale;
+    this.active.beatAmount = this.beatGate.update(state, dt) * this.limiter.pulseScale() * f.beatScale * p.value('pulse');
     this.active.flowAmount = f.intensity;
     this.active.subdivision = f.subdivision;
     this.active.variation = this.variationOverride ?? f.variation;
     this.active.colorStep = f.colorStep;
     this.active.inhale = f.inhale;
-    this.active.update(state, dt);
+    this.active.update(state, Math.min(dt * p.value('speed'), MAX_SCENE_DT));
     this.active.prerender?.(this.gl);
     this.gl.setRenderTarget(this.post.sceneTarget);
     this.gl.render(this.active.scene, this.active.camera);
@@ -197,8 +208,16 @@ export class Renderer {
     const out = this.output;
     out.overlay = overlay;
     out.sceneDim = s.active ? sceneDim * this.dim : sceneDim;
-    out.dim = s.active ? 1 : this.dim;
-    this.post.render({ overlay, overlayColor: s.active ? this.strobeColor : this.white, sceneDim: out.sceneDim, dim: out.dim, blend });
+    const master = p.value('master');
+    out.dim = (s.active ? 1 : this.dim) * master;
+    // Trails smear the scene; during a strobe burst they would fill its gaps, so they pause.
+    const trails = p.value('trails');
+    // Squared: the lower half of the fader is subtle smear, the top half long streaks.
+    out.trail = s.active || trails < 1e-3 ? 0 : Math.exp(-dt / (TRAIL_TAU * trails * trails));
+    this.post.render({
+      overlay, overlayColor: s.active ? this.strobeColor : this.white, sceneDim: out.sceneDim, dim: out.dim, blend,
+      zoom: p.value('zoom'), split: p.value('split') * SPLIT_MAX, hue: (p.value('hue') * Math.PI) / 180, trail: out.trail,
+    });
     void this.measure(now);
   }
 

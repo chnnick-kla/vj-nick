@@ -1,7 +1,12 @@
+import { isParamId, type ParamId } from '../params.ts';
+
 /**
  * MIDI controller mapping (PLAN.md Phase 7): MIDI learn binds a pad / button / knob to a keyboard key, and
  * from then on that control *is* the key (note on = keydown, note off = keyup). Every keyboard behaviour
  * comes along for free: hold = build, release = drop, live hits, strobe, Q/W/E + 1-9. Pure: no Web MIDI.
+ *
+ * Phase 8: a fader or knob (CC) can instead be bound to a mix parameter (params.ts), as a continuous value:
+ * absolute controls with pickup (soft takeover), endless encoders as relative steps (detected on their own).
  */
 export type ControlKind = 'note' | 'cc';
 
@@ -28,6 +33,55 @@ export interface KeyBinding {
 
 export interface KeyAction extends KeyBinding {
   type: 'keydown' | 'keyup';
+}
+
+/** How a CC bound to a parameter reads: a position, or steps from an endless encoder. */
+export type CcMode = 'abs' | 'rel2c' | 'rel64';
+
+export const CC_MODES: readonly CcMode[] = ['abs', 'rel2c', 'rel64'];
+
+export const CC_MODE_LABEL: Record<CcMode, string> = {
+  abs: 'absolute',
+  rel2c: 'relative (1 / 127)',
+  rel64: 'relative (65 / 63)',
+};
+
+export interface ParamBinding {
+  param: ParamId;
+  mode: CcMode;
+  /** The mode may still switch to relative when the control turns out to be an encoder. */
+  auto: boolean;
+}
+
+/** A parameter's new position (0..1). `id` is the binding (control) that set it. */
+export interface ParamAction {
+  type: 'param';
+  param: ParamId;
+  norm: number;
+  id: string;
+}
+
+type Binding = { control: MidiControl; key: KeyBinding; param?: undefined } | ({ control: MidiControl; key?: undefined } & ParamBinding);
+
+/** Normalized change per encoder step (about 2 turns end to end on a 24-detent encoder). */
+export const ENCODER_STEP = 1 / 64;
+/** Absolute: the control picks the parameter up within this distance of its value. */
+const PICKUP = 1.5 / 127;
+/** Repeats of one value that mark a relative encoder (an absolute control only sends on change). */
+const REL_REPEATS = 3;
+
+/** Steps from a relative CC value (0 = none). */
+export function relDelta(mode: CcMode, v: number) {
+  if (mode === 'rel2c') return v === 0 || v === 64 ? 0 : v < 64 ? v : v - 128;
+  if (mode === 'rel64') return v - 64;
+  return 0;
+}
+
+/** The relative encoding that a run of one repeated value suggests, or null. */
+function relativeFor(v: number): CcMode | null {
+  if ((v >= 1 && v <= 8) || (v >= 120 && v <= 127)) return 'rel2c';
+  if ((v >= 56 && v <= 63) || (v >= 65 && v <= 72)) return 'rel64';
+  return null;
 }
 
 /** A CC counts as pressed at or above this value (buttons send 127/0; knobs cross it once each way). */
@@ -64,14 +118,29 @@ export function keyLabel(b: KeyBinding) {
 
 export type LearnState = 'off' | 'key' | 'control';
 
+/** Per parameter binding: pickup and encoder detection. */
+interface CcState {
+  picked: boolean;
+  lastRaw: number | null;
+  /** The value this control last set (if the parameter moved since, something else moved it: pick up again). */
+  lastSent: number | null;
+  repeats: number;
+  /** The parameter's value when the current run of repeated values began. */
+  runStart: number;
+}
+
 export class MidiMap {
-  private readonly bindings = new Map<string, { control: MidiControl; key: KeyBinding }>();
+  private readonly bindings = new Map<string, Binding>();
+  private readonly cc = new Map<string, CcState>();
   /** Controls currently held (so a CC sweep or a repeated note on emits one keydown, one keyup). */
   private readonly down = new Set<string>();
   learn: LearnState = 'off';
   private learnKey: KeyBinding | null = null;
-  /** Called after a binding is added or removed (save it). */
+  private learnParamId: ParamId | null = null;
+  /** Called after a binding is added, changed or removed (save it). */
   onChange: () => void = () => {};
+  /** A parameter's current position (0..1), for pickup and relative steps. */
+  paramValue: (id: ParamId) => number = () => 0;
 
   get size() {
     return this.bindings.size;
@@ -85,38 +154,80 @@ export class MidiMap {
   startLearn() {
     this.learn = 'key';
     this.learnKey = null;
+    this.learnParamId = null;
   }
 
   cancelLearn() {
     this.learn = 'off';
     this.learnKey = null;
+    this.learnParamId = null;
   }
 
   /** Step 2: the key to bind (pressing another while waiting for the pad changes it). Returns true if learn consumed it. */
   learnKeyPressed(key: KeyBinding): boolean {
     if (this.learn === 'off') return false;
     this.learnKey = { code: key.code, key: key.key };
+    this.learnParamId = null;
     this.learn = 'control';
     return true;
+  }
+
+  /** Learn a fader or knob for a parameter: the next CC that moves is bound to it (notes are ignored). */
+  learnParam(id: ParamId) {
+    this.learnParamId = id;
+    this.learnKey = null;
+    this.learn = 'control';
   }
 
   get pendingKey() {
     return this.learnKey;
   }
 
+  get pendingParam() {
+    return this.learnParamId;
+  }
+
   bind(control: MidiControl, key: KeyBinding) {
-    this.bindings.set(controlId(control), { control: { ...control }, key: { ...key } });
+    const id = controlId(control);
+    this.bindings.set(id, { control: { kind: control.kind, channel: control.channel, number: control.number }, key: { ...key } });
+    this.cc.delete(id);
     this.onChange();
   }
 
-  remove(id: string) {
-    if (this.bindings.delete(id)) this.onChange();
+  /** Bind a CC to a parameter (mode 'abs' with auto detection unless given). */
+  bindParam(control: MidiControl, param: ParamId, mode: CcMode = 'abs', auto = true) {
+    const id = controlId(control);
+    this.bindings.set(id, { control: { kind: control.kind, channel: control.channel, number: control.number }, param, mode, auto });
+    this.cc.delete(id);
     this.down.delete(id);
+    this.onChange();
+  }
+
+  /** Set a parameter binding's mode by hand (stops auto detection). */
+  setMode(id: string, mode: CcMode) {
+    const b = this.bindings.get(id);
+    if (!b?.param) return;
+    b.mode = mode;
+    b.auto = false;
+    this.cc.delete(id);
+    this.onChange();
+  }
+
+  /** The bindings that drive a parameter. */
+  bindingsFor(param: ParamId) {
+    return this.list().flatMap((b) => (b.param === param ? [b] : []));
+  }
+
+  remove(id: string) {
+    this.cc.delete(id);
+    this.down.delete(id);
+    if (this.bindings.delete(id)) this.onChange();
   }
 
   clear() {
     this.bindings.clear();
     this.down.clear();
+    this.cc.clear();
     this.onChange();
   }
 
@@ -125,10 +236,20 @@ export class MidiMap {
    * bound control's press/release becomes a keydown/keyup of its key (only on the change, so a knob held
    * past the threshold or a doubled note on doesn't repeat).
    */
-  handle(data: ArrayLike<number>): KeyAction | null {
+  handle(data: ArrayLike<number>): KeyAction | ParamAction | null {
     const m = parseMessage(data);
     if (!m) return null;
     const id = controlId(m);
+    if (this.learn === 'control' && this.learnParamId) {
+      if (m.kind !== 'cc') return null;
+      this.bindParam(m, this.learnParamId);
+      this.learn = 'off';
+      this.learnParamId = null;
+      const st = this.ccState(id);
+      st.lastRaw = m.value; // not applied: the control picks the value up when it reaches it
+      st.runStart = this.paramValue(this.bindings.get(id)!.param!);
+      return null;
+    }
     if (this.learn === 'control' && this.learnKey && m.on) {
       this.bind(m, this.learnKey);
       this.learn = 'off';
@@ -146,6 +267,7 @@ export class MidiMap {
     }
     const b = this.bindings.get(id);
     if (!b) return null;
+    if (b.param) return m.kind === 'cc' ? this.paramMessage(id, b, m.value) : null;
     if (m.on === this.down.has(id)) return null;
     if (m.on) this.down.add(id);
     else this.down.delete(id);
@@ -157,7 +279,7 @@ export class MidiMap {
     const out: KeyAction[] = [];
     for (const id of this.down) {
       const b = this.bindings.get(id);
-      if (b && !this.swallow.has(id)) out.push({ ...b.key, type: 'keyup' });
+      if (b?.key && !this.swallow.has(id)) out.push({ ...b.key, type: 'keyup' });
     }
     this.down.clear();
     this.swallow.clear();
@@ -167,23 +289,84 @@ export class MidiMap {
   /** The learning press, until its release. */
   private readonly swallow = new Set<string>();
 
+  private ccState(id: string) {
+    let s = this.cc.get(id);
+    if (!s) this.cc.set(id, (s = { picked: false, lastRaw: null, lastSent: null, repeats: 0, runStart: 0 }));
+    return s;
+  }
+
+  private paramMessage(id: string, b: ParamBinding, v: number): ParamAction | null {
+    const s = this.ccState(id);
+    let cur = this.paramValue(b.param);
+    s.repeats = s.lastRaw === v ? s.repeats + 1 : 0;
+    if (s.repeats === 0) s.runStart = cur;
+    if (b.auto && b.mode === 'abs' && s.repeats + 1 >= REL_REPEATS) {
+      const rel = relativeFor(v);
+      if (rel) {
+        // An absolute control never repeats a value: this is an endless encoder. Undo what the run did as
+        // positions and replay it as steps (this message's step is added below).
+        b.mode = rel;
+        b.auto = false;
+        cur = clamp01(s.runStart + s.repeats * relDelta(rel, v) * ENCODER_STEP);
+        this.onChange();
+      }
+    }
+    let norm: number;
+    if (b.mode === 'abs') {
+      const n = v / 127;
+      if (s.lastSent !== null && Math.abs(cur - s.lastSent) > 1e-6) s.picked = false; // moved by something else
+      if (!s.picked) {
+        const crossed = s.lastRaw !== null && (s.lastRaw / 127 - cur) * (n - cur) <= 0;
+        s.picked = Math.abs(n - cur) <= PICKUP || crossed;
+      }
+      s.lastRaw = v;
+      if (!s.picked) return null;
+      norm = n;
+    } else {
+      s.lastRaw = v;
+      const d = relDelta(b.mode, v);
+      if (!d) return null;
+      norm = clamp01(cur + d * ENCODER_STEP);
+    }
+    s.lastSent = norm;
+    return { type: 'param', param: b.param, norm, id };
+  }
+
+  /** Whether an absolute control is waiting to pick its parameter up (the panel shows it). */
+  waitingPickup(id: string) {
+    const b = this.bindings.get(id);
+    if (!b?.param || b.mode !== 'abs') return false;
+    const s = this.cc.get(id);
+    if (!s?.picked) return true;
+    return s.lastSent !== null && Math.abs(this.paramValue(b.param) - s.lastSent) > 1e-6; // moved by something else
+  }
+
   toJSON(): string {
-    return JSON.stringify(this.list().map(({ control, key }) => ({ control, key })));
+    return JSON.stringify(this.list().map((b) => (b.param ? { control: b.control, param: b.param, mode: b.mode, auto: b.auto } : { control: b.control, key: b.key })));
   }
 
   /** Load saved bindings (bad data is ignored). */
   load(json: string | null) {
     if (!json) return;
     try {
-      const arr = JSON.parse(json) as { control: MidiControl; key: KeyBinding }[];
-      for (const { control, key } of arr) {
-        if ((control.kind === 'note' || control.kind === 'cc') && control.channel >= 1 && control.channel <= 16 &&
-          control.number >= 0 && control.number <= 127 && typeof key.code === 'string' && typeof key.key === 'string') {
-          this.bindings.set(controlId(control), { control, key });
+      const arr = JSON.parse(json) as { control: MidiControl; key?: KeyBinding; param?: unknown; mode?: unknown; auto?: unknown }[];
+      for (const { control, key, param, mode, auto } of arr) {
+        if (!control || !(control.kind === 'note' || control.kind === 'cc') || !(control.channel >= 1 && control.channel <= 16) ||
+          !(control.number >= 0 && control.number <= 127)) continue;
+        const c = { kind: control.kind, channel: control.channel, number: control.number };
+        if (key && typeof key.code === 'string' && typeof key.key === 'string') {
+          this.bindings.set(controlId(c), { control: c, key: { code: key.code, key: key.key } });
+        } else if (c.kind === 'cc' && isParamId(param)) {
+          const m = CC_MODES.includes(mode as CcMode) ? (mode as CcMode) : 'abs';
+          this.bindings.set(controlId(c), { control: c, param, mode: m, auto: auto !== false && m === 'abs' });
         }
       }
     } catch {
       // ignore
     }
   }
+}
+
+function clamp01(n: number) {
+  return Math.min(1, Math.max(0, n));
 }

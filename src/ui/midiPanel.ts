@@ -1,4 +1,5 @@
-import { controlLabel, keyLabel } from '../midi/map.ts';
+import { CC_MODE_LABEL, controlLabel, keyLabel } from '../midi/map.ts';
+import { paramDef } from '../params.ts';
 import type { MidiInput } from '../midi/midi.ts';
 
 /** The MIDI panel: status, connected devices, the bindings (removable), Learn and Clear. */
@@ -16,7 +17,7 @@ export class MidiPanel {
     title.textContent = 'MIDI';
     const help = document.createElement('p');
     help.className = 'help';
-    help.textContent = 'Learn: press the keyboard key you want, then hit a pad, button or knob. The control then acts as that key (hold a pad on Space to build, let go to drop).';
+    help.textContent = 'Learn: press the keyboard key you want, then hit a pad, button or knob. The control then acts as that key (hold a pad on Space to build, let go to drop). For faders and knobs as continuous controls, use the Mix panel (X).';
     this.learnBtn.textContent = 'Learn (K)';
     this.learnBtn.onclick = () => (this.midi.map.learn === 'off' ? this.midi.startLearn() : this.midi.cancelLearn());
     const clear = document.createElement('button');
@@ -41,6 +42,7 @@ export class MidiPanel {
   get learnText() {
     const m = this.midi.map;
     if (m.learn === 'key') return 'MIDI LEARN: press a key';
+    if (m.learn === 'control' && m.pendingParam) return `MIDI LEARN: move a fader or knob for ${paramDef(m.pendingParam).label}`;
     if (m.learn === 'control') return `MIDI LEARN: hit a pad for ${keyLabel(m.pendingKey!)}`;
     return '';
   }
@@ -54,10 +56,13 @@ export class MidiPanel {
       s === 'denied' ? 'MIDI access was blocked' : s === 'starting' ? 'Asking for MIDI access…' : 'MIDI off';
     this.learnBtn.textContent = m.map.learn === 'off' ? 'Learn (K)' : 'Cancel learn (Esc)';
     this.learnBtn.setAttribute('aria-pressed', String(m.map.learn !== 'off'));
-    const items = m.map.list().map(({ id, control, key }) => {
+    const items = m.map.list().map((b) => {
+      const { id, control } = b;
       const li = document.createElement('li');
       const label = document.createElement('span');
-      label.textContent = `${controlLabel(control)} → ${keyLabel(key)}`;
+      label.textContent = b.param
+        ? `${controlLabel(control)} → ${paramDef(b.param).label} (${CC_MODE_LABEL[b.mode]})`
+        : `${controlLabel(control)} → ${keyLabel(b.key)}`;
       const del = document.createElement('button');
       del.textContent = '✕';
       del.title = 'Remove';

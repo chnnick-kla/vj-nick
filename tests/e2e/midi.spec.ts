@@ -1,23 +1,10 @@
 import type { Page } from '@playwright/test';
+import { fakeMidi } from './fake-midi.ts';
 import { expect, test } from './fixtures.ts';
 
 // MIDI mapping (K / the MIDI button) with a fake controller: window.__midi.send([status, data1, data2]).
 test.setTimeout(60_000);
 
-function fakeMidi() {
-  const listeners: { onmidimessage: ((e: unknown) => void) | null; name: string; state: string; type: string } = {
-    onmidimessage: null, name: 'Fake Pads', state: 'connected', type: 'input',
-  };
-  const access = { inputs: new Map([['1', listeners]]), outputs: new Map(), onstatechange: null as null | ((e: unknown) => void) };
-  (navigator as any).requestMIDIAccess = async () => access;
-  (window as any).__midi = {
-    send: (bytes: number[]) => listeners.onmidimessage?.({ data: new Uint8Array(bytes), timeStamp: performance.now() }),
-    unplug: () => {
-      listeners.state = 'disconnected';
-      access.onstatechange?.({ port: listeners });
-    },
-  };
-}
 
 const send = (page: Page, bytes: number[]) => page.evaluate((b) => (window as any).__midi.send(b), bytes);
 const press = (page: Page, code: string, key: string) =>
