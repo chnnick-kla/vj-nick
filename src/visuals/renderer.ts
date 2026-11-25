@@ -57,6 +57,7 @@ export class Renderer {
   readonly output = { overlay: 0, sceneDim: 1, dim: 1, trail: 0 };
   /** Mix parameters (faders, knobs, the Mix panel): applied to every scene. */
   readonly params = new Params();
+  private lastOutDim = 1;
   /** Manual VJ: the look (variation) to show, instead of the director's cue. */
   variationOverride: number | null = null;
 
@@ -210,10 +211,14 @@ export class Renderer {
     out.sceneDim = s.active ? sceneDim * this.dim : sceneDim;
     const master = p.value('master');
     out.dim = (s.active ? 1 : this.dim) * master;
-    // Trails smear the scene; during a strobe burst they would fill its gaps, so they pause.
+    // Trails smear the scene. They pause while an overlay shows (a strobe burst's gaps stay dark, the drop
+    // flash doesn't linger), and follow the output level: the previous frame is scaled by this frame's
+    // dim / master change, so blackout and the master fader still fade in their own time.
     const trails = p.value('trails');
+    const dimRatio = this.lastOutDim > 1e-4 ? Math.min(1, out.dim / this.lastOutDim) : 0;
+    this.lastOutDim = out.dim;
     // Squared: the lower half of the fader is subtle smear, the top half long streaks.
-    out.trail = s.active || trails < 1e-3 ? 0 : Math.exp(-dt / (TRAIL_TAU * trails * trails));
+    out.trail = s.active || overlay > 1e-3 || trails < 1e-3 ? 0 : Math.exp(-dt / (TRAIL_TAU * trails * trails)) * dimRatio;
     this.post.render({
       overlay, overlayColor: s.active ? this.strobeColor : this.white, sceneDim: out.sceneDim, dim: out.dim, blend,
       zoom: p.value('zoom'), split: p.value('split') * SPLIT_MAX, hue: (p.value('hue') * Math.PI) / 180, trail: out.trail,

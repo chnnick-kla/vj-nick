@@ -41,7 +41,7 @@ void main() {
 }
 `;
 
-/** Hue rotation about the grey axis, as a column-major mat3 (luminance-preserving enough for a VJ knob). */
+/** Hue rotation about the grey axis (Rodrigues; Matrix3.set takes row-major arguments). */
 export function hueMatrix(radians: number, out = new THREE.Matrix3()) {
   const c = Math.cos(radians), s = Math.sin(radians), k = (1 - c) / 3, r = Math.sqrt(1 / 3) * s;
   return out.set(

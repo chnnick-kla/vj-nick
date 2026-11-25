@@ -77,11 +77,29 @@ export function relDelta(mode: CcMode, v: number) {
   return 0;
 }
 
-/** The relative encoding that a run of one repeated value suggests, or null. */
+/** The relative encoding a value belongs to, or null (a value only an absolute control sends). */
 function relativeFor(v: number): CcMode | null {
   if ((v >= 1 && v <= 8) || (v >= 120 && v <= 127)) return 'rel2c';
   if ((v >= 56 && v <= 63) || (v >= 65 && v <= 72)) return 'rel64';
   return null;
+}
+
+/**
+ * The encoding the last REL_REPEATS values reveal, or null. An absolute control sends each position once and
+ * moves monotonically between messages; an encoder repeats its step value (or, accelerating, jumps around a
+ * few step values). All values must belong to the same relative set.
+ */
+function detectRelative(recent: readonly number[]): CcMode | null {
+  if (recent.length < REL_REPEATS) return null;
+  const mode = relativeFor(recent[0]);
+  if (!mode || recent.some((v) => relativeFor(v) !== mode)) return null;
+  const same = recent.every((v) => v === recent[0]);
+  let up = true, down = true;
+  for (let i = 1; i < recent.length; i++) {
+    if (recent[i] <= recent[i - 1]) up = false;
+    if (recent[i] >= recent[i - 1]) down = false;
+  }
+  return same || !(up || down) ? mode : null;
 }
 
 /** A CC counts as pressed at or above this value (buttons send 127/0; knobs cross it once each way). */
@@ -124,9 +142,11 @@ interface CcState {
   lastRaw: number | null;
   /** The value this control last set (if the parameter moved since, something else moved it: pick up again). */
   lastSent: number | null;
-  repeats: number;
-  /** The parameter's value when the current run of repeated values began. */
-  runStart: number;
+  /** The last few raw values (encoder detection) and the parameter's value before each. */
+  recent: number[];
+  before: number[];
+  /** Sent a value no encoder sends (9-55, 73-119): certainly absolute, never auto-switch. */
+  sawAbsolute: boolean;
 }
 
 export class MidiMap {
@@ -165,7 +185,7 @@ export class MidiMap {
 
   /** Step 2: the key to bind (pressing another while waiting for the pad changes it). Returns true if learn consumed it. */
   learnKeyPressed(key: KeyBinding): boolean {
-    if (this.learn === 'off') return false;
+    if (this.learn === 'off' || this.learnParamId) return false; // learning a fader: keys keep playing
     this.learnKey = { code: key.code, key: key.key };
     this.learnParamId = null;
     this.learn = 'control';
@@ -195,12 +215,20 @@ export class MidiMap {
   }
 
   /** Bind a CC to a parameter (mode 'abs' with auto detection unless given). */
-  bindParam(control: MidiControl, param: ParamId, mode: CcMode = 'abs', auto = true) {
+  /**
+   * Bind a CC to a parameter (mode 'abs' with auto detection unless given). If the control was a key and is
+   * held right now, returns that key's keyup (so nothing stays stuck).
+   */
+  bindParam(control: MidiControl, param: ParamId, mode: CcMode = 'abs', auto = true): KeyAction | null {
     const id = controlId(control);
+    const old = this.bindings.get(id);
+    const up: KeyAction | null = old?.key && this.down.has(id) && !this.swallow.has(id) ? { ...old.key, type: 'keyup' } : null;
     this.bindings.set(id, { control: { kind: control.kind, channel: control.channel, number: control.number }, param, mode, auto });
     this.cc.delete(id);
     this.down.delete(id);
+    this.swallow.delete(id);
     this.onChange();
+    return up;
   }
 
   /** Set a parameter binding's mode by hand (stops auto detection). */
@@ -240,15 +268,17 @@ export class MidiMap {
     const m = parseMessage(data);
     if (!m) return null;
     const id = controlId(m);
-    if (this.learn === 'control' && this.learnParamId) {
-      if (m.kind !== 'cc') return null;
-      this.bindParam(m, this.learnParamId);
+    // Learning a parameter: the first CC binds. Notes (and their releases) play on as usual meanwhile.
+    if (this.learn === 'control' && this.learnParamId && m.kind === 'cc') {
+      const param = this.learnParamId;
+      const up = this.bindParam(m, param);
       this.learn = 'off';
       this.learnParamId = null;
       const st = this.ccState(id);
       st.lastRaw = m.value; // not applied: the control picks the value up when it reaches it
-      st.runStart = this.paramValue(this.bindings.get(id)!.param!);
-      return null;
+      st.recent = [m.value];
+      st.before = [this.paramValue(param)];
+      return up;
     }
     if (this.learn === 'control' && this.learnKey && m.on) {
       this.bind(m, this.learnKey);
@@ -291,23 +321,30 @@ export class MidiMap {
 
   private ccState(id: string) {
     let s = this.cc.get(id);
-    if (!s) this.cc.set(id, (s = { picked: false, lastRaw: null, lastSent: null, repeats: 0, runStart: 0 }));
+    if (!s) this.cc.set(id, (s = { picked: false, lastRaw: null, lastSent: null, recent: [], before: [], sawAbsolute: false }));
     return s;
   }
 
   private paramMessage(id: string, b: ParamBinding, v: number): ParamAction | null {
     const s = this.ccState(id);
     let cur = this.paramValue(b.param);
-    s.repeats = s.lastRaw === v ? s.repeats + 1 : 0;
-    if (s.repeats === 0) s.runStart = cur;
-    if (b.auto && b.mode === 'abs' && s.repeats + 1 >= REL_REPEATS) {
-      const rel = relativeFor(v);
+    if (b.auto && b.mode === 'abs') {
+      if (!relativeFor(v) && v !== 0 && v !== 64) s.sawAbsolute = true;
+      s.recent.push(v);
+      s.before.push(cur);
+      if (s.recent.length > REL_REPEATS) {
+        s.recent.shift();
+        s.before.shift();
+      }
+      const rel = s.sawAbsolute ? null : detectRelative(s.recent);
       if (rel) {
-        // An absolute control never repeats a value: this is an endless encoder. Undo what the run did as
-        // positions and replay it as steps (this message's step is added below).
+        // An endless encoder. Undo what the run did as positions and replay it as steps (this message's step
+        // is added below).
         b.mode = rel;
         b.auto = false;
-        cur = clamp01(s.runStart + s.repeats * relDelta(rel, v) * ENCODER_STEP);
+        let n = s.before[0];
+        for (const r of s.recent.slice(0, -1)) n += relDelta(rel, r) * ENCODER_STEP;
+        cur = clamp01(n);
         this.onChange();
       }
     }

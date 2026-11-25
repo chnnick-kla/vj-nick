@@ -224,3 +224,67 @@ describe('MidiMap faders and knobs (parameters)', () => {
     expect(m.releaseAll()).toEqual([]);
   });
 });
+
+describe('MidiMap parameter learn, review fixes', () => {
+  it('keys keep playing while a fader is being learned (they do not turn it into key learn)', () => {
+    const m = new MidiMap();
+    m.learnParam('hue');
+    expect(m.learnKeyPressed(SPACE)).toBe(false);
+    expect(m.pendingParam).toBe('hue');
+    m.handle(cc(21, 90));
+    expect(m.list()[0].param).toBe('hue');
+  });
+
+  it('a held pad released during a fader learn still sends its keyup; notes still play', () => {
+    const m = learned(noteOn(36));
+    m.handle(noteOff(36));
+    expect(m.handle(noteOn(36))!.type).toBe('keydown'); // holding a build
+    m.learnParam('trails');
+    expect(m.handle(noteOff(36))).toEqual({ ...SPACE, type: 'keyup' });
+    expect(m.learn).toBe('control'); // still waiting for a CC
+  });
+
+  it('turning a held CC button into a fader releases its key', () => {
+    const m = learned(cc(20, 127));
+    m.handle(cc(20, 0));
+    expect(m.handle(cc(20, 127))!.type).toBe('keydown');
+    m.learnParam('zoom');
+    expect(m.handle(cc(20, 127))).toEqual({ ...SPACE, type: 'keyup' });
+    expect(m.list()[0].param).toBe('zoom');
+  });
+
+  function bound(first: number, hue = 0) {
+    const vals: Record<string, number> = { hue };
+    const m = new MidiMap();
+    m.paramValue = (id) => vals[id] ?? 0;
+    m.learnParam('hue');
+    m.handle(cc(9, first));
+    const move = (v: number) => {
+      const a = m.handle(cc(9, v));
+      if (a?.type === 'param') vals.hue = a.norm;
+    };
+    return { m, vals, move, mode: () => (m.list()[0] as { mode: string }).mode };
+  }
+
+  it('an absolute knob that repeats 127 at the top stays absolute (it was seen mid-range)', () => {
+    const { vals, move, mode } = bound(0);
+    for (const v of [1, 20, 60, 100, 127, 127, 127, 127]) move(v);
+    expect(mode()).toBe('abs');
+    expect(vals.hue).toBe(1);
+  });
+
+  it('an accelerating binary-offset encoder (65 / 66 / 65) is detected without repeats', () => {
+    const { vals, move, mode } = bound(65, 0.2);
+    move(66);
+    move(65);
+    expect(mode()).toBe('rel64');
+    expect(vals.hue).toBeCloseTo(0.2 + 4 / 64, 6); // +1 +2 +1
+  });
+
+  it('a slow absolute sweep across the middle (63, 65, 67) is not mistaken for an encoder', () => {
+    const { move, mode } = bound(63, 0.5);
+    move(65);
+    move(67);
+    expect(mode()).toBe('abs');
+  });
+});

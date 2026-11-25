@@ -294,7 +294,19 @@ function eventTime(e: Event) {
 function onKeyDown(e: KeyboardEvent) {
   if (typing(e)) return;
   // MIDI learn, step 1: this key is the one to bind (the app doesn't act on it). Esc cancels.
-  if (midi.map.learn !== 'off' && !e.repeat && !(e as { fromMidi?: boolean }).fromMidi) {
+  // Learning a fader for a parameter: keys keep playing; Esc cancels.
+  if (midi.map.pendingParam && e.key === 'Escape') {
+    midi.cancelLearn();
+    return;
+  }
+  // A clicked button or select keeps focus: performer keys must not press it again (Space, Enter) or
+  // type-select an option (R, A...). Hand focus back and play the key.
+  const t = e.target;
+  if ((t instanceof HTMLButtonElement || t instanceof HTMLSelectElement) && !(e as { fromMidi?: boolean }).fromMidi) {
+    e.preventDefault();
+    t.blur();
+  }
+  if (midi.map.learn !== 'off' && !midi.map.pendingParam && !e.repeat && !(e as { fromMidi?: boolean }).fromMidi) {
     e.preventDefault();
     if (e.key === 'Escape') midi.cancelLearn();
     else {

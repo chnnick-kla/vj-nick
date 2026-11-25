@@ -103,3 +103,34 @@ test('learn a knob for Hue from the panel: pickup, then it follows; an encoder i
   expect(await norm(page, 'hue')).toBe(0); // values start at their defaults
   expect(consoleErrors).toEqual([]);
 });
+
+test('while a fader is being learned, Space still taps and X still closes; a clicked button ignores Space', async ({ page }) => {
+  await page.keyboard.press('x');
+  await page.locator('#mix').getByRole('button', { name: 'MIDI' }).nth(1).click();
+  const tapped = () => page.evaluate(() => (window as any).__drop.manual.performer.tapped as boolean);
+  expect(await tapped()).toBe(false);
+  for (let i = 0; i < 4; i++) {
+    await page.keyboard.press('Space');
+    await page.waitForTimeout(470);
+  }
+  expect(await tapped()).toBe(true);
+  await expect(page.locator('#hud .flags')).toContainText('move a fader or knob for Hue'); // still learning
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#hud .flags')).not.toContainText('MIDI LEARN');
+
+  await slide(page, 'hue', 500);
+  await page.getByRole('button', { name: 'Close' }).last().focus();
+  await page.getByRole('button', { name: 'Reset all' }).click(); // focus stays on it
+  await slide(page, 'hue', 500);
+  await page.keyboard.press('Space'); // a tap, not a second click on Reset all
+  expect(await norm(page, 'hue')).toBeCloseTo(0.5);
+});
+
+test('with full trails, blackout still goes dark fast', async ({ page }) => {
+  await page.keyboard.press('x');
+  await slide(page, 'trails', 1000);
+  await page.waitForTimeout(500);
+  await page.keyboard.press('b');
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => (window as any).__drop.renderer.limiter.meanLuminance as number)).toBeLessThan(0.005);
+});

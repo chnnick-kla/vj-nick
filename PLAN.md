@@ -234,6 +234,18 @@ The user asked how faders and knobs would work in a web app, then said "make a p
 - Files: `src/params.ts`, `src/ui/mixPanel.ts`; changes in `src/midi/map.ts`, `src/midi/midi.ts`, `src/visuals/post.ts`, `src/visuals/renderer.ts`.
 - Tests: `tests/unit/params.test.ts`, `tests/unit/midi-map.test.ts` (faders and knobs), `tests/e2e/mix.spec.ts`.
 
+**Review fixes (independent review agent, 2026-11-24):**
+- Keys keep playing while a fader is being learned. Before, Space or X turned the fader learn into a key learn, and the fader could get bound as Space. Esc cancels.
+- Notes and releases still play during a fader learn, so a held build is released.
+- Turning a held CC button into a fader sends its keyup.
+- Encoder detection:
+  - It stops for good once a control sends a mid-range value (9–55, 73–119). So an absolute knob that repeats 127 at the top stays absolute.
+  - Accelerating encoders (65/66/65) are detected. A slow absolute sweep (63/65/67) is not.
+- Trails:
+  - They follow the output level: the previous frame is scaled by the dim/master change, so blackout is still fast.
+  - They pause while any overlay shows, so the drop flash doesn't linger.
+- A clicked button or select gives focus back on the next key. Space can't press Reset all again, and R can't type-select an encoder mode.
+
 **Decided against (self-grilled):**
 - 14-bit CC (MSB/LSB pairs). Smoothing hides the 7-bit steps, and pairing adds learn complexity.
 - A strobe-rate knob. The strobe's flash count is tied to the beat grid (and to the WCAG cap in `?safe=1`).
