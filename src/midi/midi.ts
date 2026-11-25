@@ -1,4 +1,5 @@
-import { type KeyAction, MidiMap } from './map.ts';
+import type { ParamId } from '../params.ts';
+import { type KeyAction, MidiMap, type ParamAction } from './map.ts';
 
 const STORAGE_KEY = 'drop.midi.bindings';
 
@@ -16,6 +17,8 @@ export class MidiInput {
   readonly map = new MidiMap();
   /** A bound control was pressed or released. */
   onAction: (a: KeyAction, timeStamp: number) => void = () => {};
+  /** A fader / knob bound to a parameter moved it (already picked up / stepped). */
+  onParam: (a: ParamAction) => void = () => {};
   /** Status, devices, learn state or bindings changed (redraw the panel / HUD). */
   onChange: () => void = () => {};
   private access: MIDIAccess | null = null;
@@ -78,6 +81,13 @@ export class MidiInput {
     this.onChange();
   }
 
+  /** Learn a fader / knob for a parameter: the next CC that moves is bound to it. */
+  learnParam(id: ParamId) {
+    void this.start();
+    this.map.learnParam(id);
+    this.onChange();
+  }
+
   cancelLearn() {
     this.map.cancelLearn();
     this.onChange();
@@ -105,6 +115,7 @@ export class MidiInput {
     const learning = this.map.learn === 'control';
     const action = this.map.handle(e.data);
     if (learning && this.map.learn === 'off') this.onChange(); // just bound
-    if (action) this.onAction(action, e.timeStamp);
+    if (action?.type === 'param') this.onParam(action);
+    else if (action) this.onAction(action, e.timeStamp);
   }
 }

@@ -8,7 +8,11 @@ void main() {
 }
 `;
 
-/** Scene + overlay (drop flash / strobe), dimmed, then low-passed against the previous output (flash limiter). */
+/**
+ * Scene (zoom, RGB split, hue shift: the mix parameters) + overlay (drop flash / strobe), dimmed, trails
+ * (max against the decayed previous output), then low-passed against the previous output (flash limiter).
+ * The mix parameters touch the scene only: the strobe and drop flash stay their own colour.
+ */
 const compositeShader = /* glsl */ `
 varying vec2 vUv;
 uniform sampler2D uScene;
@@ -18,13 +22,34 @@ uniform float uOverlay;
 uniform float uSceneDim;    // the scene only (strobe gaps, the inhale); the overlay stays full
 uniform float uDim;         // everything (0 = blackout)
 uniform float uBlend;       // 1 = new frame as is; < 1 = flash limiter damping
+uniform float uZoom;        // >= 1, about the centre
+uniform float uSplit;       // RGB split offset (UV units)
+uniform mat3 uHue;          // hue rotation (identity = none)
+uniform float uTrail;       // previous output kept this frame (0 = no trails)
 void main() {
-  vec3 c = texture2D(uScene, vUv).rgb;
+  vec2 uv = 0.5 + (vUv - 0.5) / uZoom;
+  vec3 c;
+  if (uSplit > 0.0) {
+    vec2 o = vec2(uSplit, 0.0);
+    c = vec3(texture2D(uScene, uv + o).r, texture2D(uScene, uv).g, texture2D(uScene, uv - o).b);
+  } else c = texture2D(uScene, uv).rgb;
+  c = max(uHue * c, 0.0);
   c = mix(c * uSceneDim, uOverlayColor, uOverlay) * uDim;
   vec3 p = texture2D(uPrev, vUv).rgb;
+  c = max(c, p * uTrail);
   gl_FragColor = vec4(mix(p, c, uBlend), 1.0);
 }
 `;
+
+/** Hue rotation about the grey axis (Rodrigues; Matrix3.set takes row-major arguments). */
+export function hueMatrix(radians: number, out = new THREE.Matrix3()) {
+  const c = Math.cos(radians), s = Math.sin(radians), k = (1 - c) / 3, r = Math.sqrt(1 / 3) * s;
+  return out.set(
+    c + k, k - r, k + r,
+    k + r, c + k, k - r,
+    k - r, k + r, c + k,
+  );
+}
 
 /** Linear output to the screen. colorspace_fragment encodes to the renderer's sRGB output. */
 const blitShader = /* glsl */ `
@@ -73,6 +98,11 @@ export interface PostFrame {
   /** Everything, overlay included (blackout). */
   dim: number;
   blend: number;
+  /** Mix parameters (scene only). Defaults: no zoom, split, hue shift or trails. */
+  zoom?: number;
+  split?: number;
+  hue?: number;
+  trail?: number;
 }
 
 /**
@@ -96,7 +126,12 @@ export class PostChain {
     uSceneDim: { value: 1 },
     uDim: { value: 1 },
     uBlend: { value: 1 },
+    uZoom: { value: 1 },
+    uSplit: { value: 0 },
+    uHue: { value: new THREE.Matrix3() },
+    uTrail: { value: 0 },
   });
+  private lastHue = 0;
   private readonly blit = pass(blitShader, { uSrc: { value: null } });
   private readonly down = pass(downsampleShader, { uSrc: { value: null }, uSrcTexel: { value: new THREE.Vector2() } });
   private readonly buffers: Uint8Array[] = [];
@@ -128,6 +163,14 @@ export class PostChain {
     u.uSceneDim.value = f.sceneDim;
     u.uDim.value = f.dim;
     u.uBlend.value = this.first ? 1 : f.blend;
+    u.uZoom.value = Math.max(1, f.zoom ?? 1);
+    u.uSplit.value = f.split ?? 0;
+    const hue = f.hue ?? 0;
+    if (hue !== this.lastHue) {
+      hueMatrix(hue, u.uHue.value as THREE.Matrix3);
+      this.lastHue = hue;
+    }
+    u.uTrail.value = this.first ? 0 : (f.trail ?? 0);
     this.first = false;
     gl.setRenderTarget(next);
     gl.render(this.composite.scene, this.camera);
