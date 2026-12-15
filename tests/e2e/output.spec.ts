@@ -16,7 +16,8 @@ const state = (page: Page) =>
 
 async function openOutput(page: Page) {
   await page.goto('/');
-  await page.getByRole('button', { name: 'Visuals only' }).click();
+  await page.locator('#start-btn').click(); // default: Manual, no sound
+  await expect(page.locator('#start')).toBeHidden();
   const [popup] = await Promise.all([page.waitForEvent('popup'), page.getByRole('button', { name: 'Output window' }).click()]);
   await popup.waitForLoadState();
   await expect(popup.locator('canvas#output')).toHaveCount(1);
@@ -66,7 +67,8 @@ test('closing the output window brings the output back here, still rendering', a
 
 test('O toggles it from the keyboard', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('button', { name: 'Visuals only' }).click();
+  await page.locator('#start-btn').click(); // default: Manual, no sound
+  await expect(page.locator('#start')).toBeHidden();
   const [popup] = await Promise.all([page.waitForEvent('popup'), page.keyboard.press('o')]);
   await expect(popup.locator('canvas#output')).toHaveCount(1);
   await page.bringToFront();

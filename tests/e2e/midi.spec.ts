@@ -21,7 +21,8 @@ const st = (page: Page) =>
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(fakeMidi);
   await page.goto('/');
-  await page.getByRole('button', { name: 'Visuals only' }).click();
+  await page.locator('#start-btn').click(); // default: Manual, no sound
+  await expect(page.locator('#start')).toBeHidden();
 });
 
 async function learn(page: Page, code: string, key: string, note: number) {
@@ -81,7 +82,8 @@ test('unplugging mid-hold releases it (no stuck build); mappings survive a reloa
   await page.waitForTimeout(700);
   expect((await st(page)).section).toBe('drop'); // the release arrived: the build dropped
   await page.reload();
-  await page.getByRole('button', { name: 'Visuals only' }).click();
+  await page.locator('#start-btn').click(); // default: Manual, no sound
+  await expect(page.locator('#start')).toBeHidden();
   await page.getByRole('button', { name: 'MIDI', exact: true }).click();
   await expect(page.locator('#midi')).toContainText('Note 42 ch 1 → Space');
 });

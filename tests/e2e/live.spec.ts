@@ -15,7 +15,8 @@ const key = (page: Page, type: string, code: string, k: string) =>
 
 test.beforeEach(async ({ page }) => {
   await page.goto('/?live=1');
-  await page.getByRole('button', { name: 'Visuals only' }).click();
+  await page.locator('#start-btn').click(); // default: Manual, no sound
+  await expect(page.locator('#start')).toBeHidden();
   await page.waitForTimeout(300);
 });
 
@@ -77,7 +78,8 @@ test('uncapped (default): every S press flashes, even 10 a second', async ({ pag
 
 test('S is one flash right away; with ?safe=1 mashing it stays within 3 flashes/s', async ({ page }) => {
   await page.goto('/?live=1&safe=1');
-  await page.getByRole('button', { name: 'Visuals only' }).click();
+  await page.locator('#start-btn').click(); // default: Manual, no sound
+  await expect(page.locator('#start')).toBeHidden();
   await page.waitForTimeout(300);
   const one = await page.evaluate(async () => {
     const d = (window as any).__drop;

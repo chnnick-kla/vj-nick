@@ -50,7 +50,8 @@ const frames = (page: Page, n = 2) =>
 test.describe('manual VJ mode', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
-    await page.getByRole('button', { name: 'Visuals only' }).click();
+    await page.locator('#start-btn').click(); // default: Manual, no sound
+    await expect(page.locator('#start')).toBeHidden();
     await frames(page, 3);
   });
 
@@ -114,7 +115,8 @@ test.describe('manual VJ mode', () => {
 
   test('S fires a strobe burst; with ?safe=1 mashing it stays within 3 flashes/s', async ({ page }) => {
     await page.goto('/?safe=1');
-    await page.getByRole('button', { name: 'Visuals only' }).click();
+    await page.locator('#start-btn').click(); // default: Manual, no sound
+    await expect(page.locator('#start')).toBeHidden();
     await tapSpace(page, 128, 4);
     await press(page, 'KeyS', 's');
     await page.waitForTimeout(1000);
@@ -171,6 +173,9 @@ test.describe('manual VJ mode', () => {
   });
 
   test('keys still work after touching the gain slider (only text fields swallow keys)', async ({ page }) => {
+    // The gain slider shows once audio runs; show it here to test the focus rule without audio.
+    await page.evaluate(() => document.querySelector('#controls')!.classList.add('has-audio'));
+    await expect(page.locator('#gain')).toBeVisible();
     await page.locator('#gain').focus();
     await page.keyboard.press('w'); // real keypress, targeted at the focused slider
     await frames(page);

@@ -22,7 +22,8 @@ async function slide(page: Page, id: string, value: number) {
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(fakeMidi);
   await page.goto('/');
-  await page.getByRole('button', { name: 'Visuals only' }).click();
+  await page.locator('#start-btn').click(); // default: Manual, no sound
+  await expect(page.locator('#start')).toBeHidden();
 });
 
 test('X opens the mix; sliders set parameters, the HUD shows what is off default, double-click resets', async ({ page, consoleErrors }) => {
@@ -96,7 +97,8 @@ test('learn a knob for Hue from the panel: pickup, then it follows; an encoder i
   await expect(page.locator('#midi')).toContainText('CC 21 ch 1 → Hue (absolute)');
 
   await page.reload();
-  await page.getByRole('button', { name: 'Visuals only' }).click();
+  await page.locator('#start-btn').click(); // default: Manual, no sound
+  await expect(page.locator('#start')).toBeHidden();
   await page.keyboard.press('x');
   await expect(page.locator('#mix')).toContainText('CC 21 ch 1');
   await expect(page.getByLabel('CC 22 ch 1 mode')).toHaveValue('rel2c');

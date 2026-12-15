@@ -23,7 +23,8 @@ async function lookAt(page: Page) {
 for (const [mode, code, key] of [['shapes', 'KeyQ', 'q'], ['tunnel', 'KeyW', 'w']] as const) {
   test(`${mode}: all 9 looks render`, async ({ page, consoleErrors }, info) => {
     await page.goto('/');
-    await page.getByRole('button', { name: 'Visuals only' }).click();
+    await page.locator('#start-btn').click(); // default: Manual, no sound
+    await expect(page.locator('#start')).toBeHidden();
     await press(page, 'KeyH', 'h'); // controls off, HUD stays
     await press(page, code, key);
     for (let n = 1; n <= 9; n++) {

@@ -40,7 +40,9 @@ test.describe('custom visuals', () => {
 
   test('paste a Shadertoy shader: it becomes the live scene and hears the music; survives a reload', async ({ page, consoleErrors }) => {
     await page.goto('/?auto=1');
-    await page.getByRole('button', { name: 'Start with audio' }).click();
+    await page.locator('#start label', { hasText: 'Microphone or line-in' }).click();
+    await page.locator('#start-btn').click();
+    await expect(page.locator('#start')).toBeHidden();
     await waitForAudioSeconds(page, 2);
 
     await page.getByRole('button', { name: 'Custom…' }).click();
@@ -65,7 +67,9 @@ test.describe('custom visuals', () => {
     expect(await page.evaluate(() => (window as any).__drop.renderer.sceneName)).toBe('fft test');
 
     await page.reload();
-    await page.getByRole('button', { name: 'Start with audio' }).click();
+    await page.locator('#start label', { hasText: 'Microphone or line-in' }).click();
+    await page.locator('#start-btn').click();
+    await expect(page.locator('#start')).toBeHidden();
     const names = await page.evaluate(() => (window as any).__drop.renderer.scenes.map((s: { name: string }) => s.name));
     expect(names).toEqual(['shapes', 'tunnel', 'camera', 'fft test']);
     await page.keyboard.press('3');
@@ -76,7 +80,9 @@ test.describe('custom visuals', () => {
 
   test('compile errors point at the user line; nothing is added', async ({ page, consoleErrors }) => {
     await page.goto('/?auto=1');
-    await page.getByRole('button', { name: 'Start with audio' }).click();
+    await page.locator('#start label', { hasText: 'Microphone or line-in' }).click();
+    await page.locator('#start-btn').click();
+    await expect(page.locator('#start')).toBeHidden();
     await page.keyboard.press('c');
     await page.getByLabel('Shader source').fill(BROKEN);
     await page.getByRole('button', { name: 'Add scene' }).click();

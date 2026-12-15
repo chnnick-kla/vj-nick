@@ -8,7 +8,9 @@ import { expect, test } from './fixtures.ts';
 test('record input: WAV + marks download, replay finds the tempo', async ({ page, consoleErrors }, info) => {
   test.setTimeout(90_000);
   await page.goto('/?auto=1');
-  await page.getByRole('button', { name: 'Start with audio' }).click();
+  await page.locator('#start label', { hasText: 'Microphone or line-in' }).click();
+  await page.locator('#start-btn').click();
+  await expect(page.locator('#start')).toBeHidden();
   await expect(page.getByTestId('bpm')).toHaveText(/^\d+(\.\d)? BPM$/, { timeout: 20_000 });
 
   const elapsed = () => page.evaluate(() => (window as any).__drop.recorder.seconds as number);

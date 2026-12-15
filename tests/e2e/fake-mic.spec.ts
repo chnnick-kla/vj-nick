@@ -3,7 +3,9 @@ import { expect, test } from './fixtures.ts';
 test('mic at 128 BPM: worklet runs, BPM locks, no console errors', async ({ page, consoleErrors: errors }, info) => {
 
   await page.goto('/?auto=1');
-  await page.getByRole('button', { name: 'Start with audio' }).click();
+  await page.locator('#start label', { hasText: 'Microphone or line-in' }).click();
+  await page.locator('#start-btn').click();
+  await expect(page.locator('#start')).toBeHidden();
 
   // BPM should lock within ~8 s of audio; allow headroom for headless startup.
   const bpm = page.getByTestId('bpm');
@@ -31,7 +33,9 @@ test('mic at 128 BPM: worklet runs, BPM locks, no console errors', async ({ page
 
 test('file input at 128 BPM: decodes, plays, BPM locks', async ({ page, consoleErrors }) => {
   await page.goto('/?auto=1');
-  await page.getByRole('button', { name: 'Start with audio' }).click();
+  await page.locator('#start label', { hasText: 'Microphone or line-in' }).click();
+  await page.locator('#start-btn').click();
+  await expect(page.locator('#start')).toBeHidden();
   // Pick the file the way a user can: after startup has opened the default mic.
   await page.waitForFunction(() => (window as any).__drop.input.mode === 'mic');
   await page.locator('#file').setInputFiles('tests/fixtures/kick128.wav');

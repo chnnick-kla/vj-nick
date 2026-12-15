@@ -13,9 +13,15 @@ npm install
 npm run dev        # http://localhost:5173
 ```
 
-- **Visuals only:** start playing straight away. Your taps set the tempo, so you don't need audio.
-- **Start with audio:** listen to a mic, line-in or an audio file. Audio adds motion in manual mode and
-  drives everything in auto mode.
+The start page asks two things, then you press **Start** (or Enter):
+
+- **How do you want to play?** Manual, Live or Auto (see [Modes](#modes)).
+- **Sound:** none, a microphone or line-in, or an audio file. Without sound, your taps set the tempo. Auto
+  needs sound.
+
+The page also shows the flash warning and lets you turn on the flash limit. It remembers your last setup,
+so next time one Enter starts the show. URL options (`?auto=1`, `?live=1`, `?safe=1`) override it for that
+visit only. If the browser lacks WebGL 2, sound analysis or MIDI, the page says so before you start.
 
 For a projector, press **O** to open the output window. Drag the window to the projector and press **F**.
 Your laptop keeps the controls and shows a preview of the output.

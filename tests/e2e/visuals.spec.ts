@@ -13,7 +13,9 @@ test.describe('audio pipeline', () => {
   for (const scene of ['shapes', 'tunnel']) {
     test(`${scene}: renders through build and drop without errors`, async ({ page, consoleErrors }, info) => {
       await page.goto(`/?auto=1&scene=${scene}`);
-      await page.getByRole('button', { name: 'Start with audio' }).click();
+      await page.locator('#start label', { hasText: 'Microphone or line-in' }).click();
+      await page.locator('#start-btn').click();
+      await expect(page.locator('#start')).toBeHidden();
 
       // The detector labels a build once the rise is clear (~2-3 bars in).
       await waitForAudioSeconds(page, BUILD + 8 - OFFSET);
