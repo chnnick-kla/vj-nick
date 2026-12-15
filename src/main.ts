@@ -348,7 +348,15 @@ function eventTime(e: Event) {
   const origin = view && view !== window ? view.performance.timeOrigin : performance.timeOrigin;
   return (e.timeStamp + origin - performance.timeOrigin) / 1000;
 }
+/**
+ * Keys the keyboard is holding down (not MIDI). Focus loss eats their keyups, so blur releases these and
+ * only these: Web MIDI keeps arriving without focus, so a held pad must not be released (that would fire
+ * its drop early, and the pad's real release would then do nothing).
+ */
+const keyboardHeld = new Set<string>();
+const isMidi = (e: KeyboardEvent) => !!(e as { fromMidi?: boolean }).fromMidi;
 function onKeyDown(e: KeyboardEvent) {
+  if (!isMidi(e)) keyboardHeld.add(e.code);
   // The start screen is a normal form (Tab, arrows, Enter); performer keys start with the show.
   if (!running) return;
   if (typing(e)) return;
@@ -409,6 +417,7 @@ function onKeyDown(e: KeyboardEvent) {
   syncAuto();
 }
 function onKeyUp(e: KeyboardEvent) {
+  if (!isMidi(e)) keyboardHeld.delete(e.code);
   if (manual.enabled && manual.keyUp(e, eventTime(e))) e.preventDefault();
 }
 /**
@@ -420,18 +429,22 @@ function onBlur(e: Event) {
   const from = (e.target as Window | null) ?? window;
   setTimeout(() => {
     const other = from === window ? (output.isOpen ? output.win!.document : null) : document;
-    if (!other?.hasFocus()) {
-      midi.release();
-      manual.releaseAll();
-    }
+    if (!other?.hasFocus()) releaseKeyboard();
   }, 0);
+}
+/** Release what the keyboard held, unless a MIDI pad still holds the same key. */
+function releaseKeyboard() {
+  const pads = midi.map.heldCodes();
+  const lost = (code: string) => keyboardHeld.has(code) && !pads.has(code);
+  manual.releaseHeld({ space: lost('Space'), strobe: lost('KeyS') });
+  keyboardHeld.clear();
 }
 window.addEventListener('keydown', onKeyDown);
 window.addEventListener('keyup', onKeyUp);
 window.addEventListener('blur', onBlur);
 document.addEventListener('visibilitychange', () => {
   // This window hidden while the pop-out shows the output (e.g. the laptop lid view) is fine.
-  if (document.hidden && !output.isOpen) manual.releaseAll();
+  if (document.hidden && !output.isOpen) releaseKeyboard();
 });
 $('#fullscreen-btn').onclick = toggleFullscreen;
 

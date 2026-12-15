@@ -176,8 +176,16 @@ export class ManualController {
 
   /** Window blur / hidden tab: keyups may never arrive, so release everything held. */
   releaseAll() {
-    this.performer.cancel(performance.now() / 1000);
-    this.renderer.strobe.untrigger();
+    this.releaseHeld({ space: true, strobe: true });
+  }
+
+  /**
+   * Release only what lost its keyup: a held Space cancels its build (no drop), a held S ends the burst.
+   * A MIDI pad still holding the same key keeps it (Web MIDI keeps arriving without focus).
+   */
+  releaseHeld(which: { space: boolean; strobe: boolean }) {
+    if (which.space) this.performer.cancel(performance.now() / 1000);
+    if (which.strobe) this.renderer.strobe.untrigger();
   }
 
   /** "SHAPES 3" etc., for the HUD. */
