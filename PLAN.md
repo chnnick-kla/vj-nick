@@ -391,12 +391,16 @@ ranked list. **Done** marks what the `entrance` branch already holds.
 - The toolbar uses the design tokens; Input and Gain show only once there is audio; Auto scenes shows only in
   auto. The HUD says TAP SPACE instead of a made-up "128.0 BPM?". `:focus-visible` rings, a favicon, meta.
 - Screen Wake Lock while running; a leave-page prompt while running (skipped under automation).
+- **Live mode holds still at rest** (2026-12-15, the user: "when songs are just playing (no build up) I want it
+  to just statically display"). With no hold and no drop, the renderer eases the flow layer to 0 (`restStill`),
+  so the song alone doesn't move the visuals. **Spin** (mix row, keys , and .) gives a steady turn on demand.
+  Manual mode is unchanged: there the tapped beat steps the shapes. The tunnel keeps its slow base travel.
 
 ### Stage-reliability bugs (do next, mostly S)
-1. **Auto: the beat tracker's phase can stick wrong in drops** (`beat.ts:343` `kickless()`). Kick presence is
+1. **Done (see Stage fixes).** **Auto: the beat tracker's phase can stick wrong in drops** (`beat.ts:343` `kickless()`). Kick presence is
    measured on the predicted grid, so a wrong phase reads as "no kick" and turns off the phase correction.
    On SSME, `beatConfidence` median in drops is 0.25. Gate coasting on a phase-independent kick signal. (M)
-2. **Blur fires the drop on a held MIDI pad** (`main.ts` `onBlur` → `midi.release()`). Web MIDI keeps
+2. **Done (see Stage fixes).** **Blur fires the drop on a held MIDI pad** (`main.ts` `onBlur` → `midi.release()`). Web MIDI keeps
    arriving without focus, so release only keyboard holds on blur; keep release-on-unplug. (S)
 3. **Shift is lost through MIDI bindings** (`midi/map.ts` `KeyBinding`). (S)
 4. **A rejected drop collapses the build to calm** (`sections.ts` 244/271/388); **a second drop keeps the
@@ -430,3 +434,20 @@ ranked list. **Done** marks what the `entrance` branch already holds.
   behind DEV or `?debug` (the e2e suite uses it); CI (typecheck, unit tests, build); an offline PWA with
   prompt-to-update, never auto-reload; a render-scale setting for integrated GPUs and 4K projectors.
 - Deploy through a team-owned hosting account and token, not a personal one.
+
+## Stage fixes (2026-12-15, branch `stage-fixes`)
+
+- **Held MIDI pad on blur.** Blur and a hidden tab now release only what the keyboard held, unless a pad holds
+  the same key. Web MIDI keeps arriving without focus, so releasing pads fired the drop early.
+- **Beat tracker in drops** (`beat.ts` `kickless()`, `checkPhase()`). Three changes:
+  - A strong kick on our own beats (≥ 0.5 of the recent kick level) is not kickless, even when kickPresence is
+    low. A rolling 16th bass makes kickPresence read "no kick" on the right phase, and coasting then drifted.
+  - A phase jump never lands on a phase with less kick under it than ours (off-beat hats fooled the comb).
+  - While coasting, a jump is allowed if the kick clearly sits on the new phase (2x ours, ≥ 0.3 of the level).
+    kickPresence is measured on our predicted beat, so a wrong phase read as "no kick" and was kept.
+  - SSME, in drops 4–24 s after the label. Held-out test (60 tracks): median beatConfidence 0.31 → 0.43,
+    share ≥ 0.4 42% → 55%. Dev (30): 0.40 → 0.48, 50% → 63%. Drop recall (dev, ±3 s) 91 → 92 hits.
+  - Tried and dropped: a phase-independent kick comb as the gate (dev gain did not hold on test); a large
+    comb margin alone while coasting (off-beat hats then took over the synthetic breakdowns).
+  - Still open: beatConfidence reads ~0.2 on the right phase under loud off-beat hats and a rolling bass
+    (`tests/unit/beat-rephase.test.ts`). It is the flash/strobe gate, so changing it is a separate decision.
