@@ -158,6 +158,14 @@ export class Renderer {
     return { x: this.post.sceneTarget.width, y: this.post.sceneTarget.height };
   }
 
+  /**
+   * Live mode at rest (no hold, no drop): the scene holds still between presses. Level-driven motion
+   * (drift, breathing, jitter) fades out, so only the VJ's hits, the build and the drop move it.
+   */
+  restStill = false;
+  /** 1 = the director's flow, 0 = still; eased so a settle or a build never snaps. */
+  private flowMix = 1;
+
   render(state: Readonly<MusicState>, dt: number) {
     dt = Math.min(dt, 0.1);
     const now = performance.now() / 1000;
@@ -176,7 +184,11 @@ export class Renderer {
     // Limiter first, so this frame's beat pulses are already softened if the flash budget is tight.
     const blend = this.limiter.blend(now, dt);
     this.active.beatAmount = this.beatGate.update(state, dt) * this.limiter.pulseScale() * f.beatScale * p.value('pulse');
-    this.active.flowAmount = f.intensity;
+    const flowTo = this.restStill ? 0 : 1;
+    this.flowMix += (flowTo - this.flowMix) * (1 - Math.exp(-dt / 0.25));
+    if (Math.abs(flowTo - this.flowMix) < 0.005) this.flowMix = flowTo; // still means still
+    this.active.flowAmount = f.intensity * this.flowMix;
+    this.active.spin = p.value('spin') / 60;
     this.active.subdivision = f.subdivision;
     this.active.variation = this.variationOverride ?? f.variation;
     this.active.colorStep = f.colorStep;

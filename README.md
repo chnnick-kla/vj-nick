@@ -33,7 +33,7 @@ Use the mode button to switch. **Tab** switches between auto and manual; **L** t
 | Mode | What it does |
 |---|---|
 | **Manual** (default) | You set the tempo with taps, and the visuals follow that beat grid. Hold Space to build, release to drop on the beat. |
-| **Live** | There is no clock. Each Space press is exactly one hit and each S press is one flash, and the visuals rest after each. Hold still builds; release drops. |
+| **Live** | There is no clock. Each Space press is exactly one hit and each S press is one flash. Between presses the visuals hold still, even with music playing: the song alone doesn't move them. Hold still builds; release drops. Use **Spin** (, .) for a steady turn. |
 | **Auto** | The audio analyser finds the beat, builds and drops, and a director picks scenes, palettes and cuts. |
 
 ## Keys
@@ -46,6 +46,7 @@ Use the mode button to switch. **Tab** switches between auto and manual; **L** t
 | **S** | Strobe: a burst on the beat. In live mode: one flash. In auto mode: strobe on drops, on or off. |
 | **B** | Blackout. The strobe still shows through. |
 | **[ ]** | Nudge the beat ±10 ms (hold Shift for ×5). |
+| **, .** | Spin slower / faster, 2 rpm a press (hold Shift for ×5). Through 0 it turns the other way. |
 | **- =** | BPM ±0.1 (hold Shift for ×10). |
 | **0** | Round the BPM to a whole number. |
 | **Backspace** | Clear the tempo. |
@@ -83,6 +84,7 @@ The mix applies to every look, custom shaders included.
 | Trails | 0–100% | Feedback smear (paused during strobes) |
 | RGB split | 0–100% | Chromatic offset |
 | Zoom | 1–2× | Punches in on the centre |
+| Spin | −30–+30 rpm | A steady turn either way (shapes and tunnel); centre = off. Keys **,** and **.** |
 
 - Double-click a slider to reset it. The HUD lists everything that is off its default.
 - Values start at their defaults on each load. MIDI bindings are saved.

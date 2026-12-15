@@ -2,7 +2,8 @@ import { defineConfig } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 
 const fixture = (name: string) => fileURLToPath(new URL(`./tests/fixtures/${name}`, import.meta.url));
-const PORT = 5179;
+// E2E_PORT: run a second checkout (a git worktree) without reusing the other one's dev server.
+const PORT = Number(process.env.E2E_PORT) || 5179;
 
 /** Chrome replaces the mic with a looping WAV, so the real getUserMedia -> worklet path is tested. */
 const fakeMic = (wav: string) => ({

@@ -20,7 +20,7 @@ export interface HudInfo {
 
 const KEYS = `SPACE tap = tempo (LIVE: each press = a hit) · hold = build · release = drop
 Q shapes · W tunnel · E camera · T custom · again / 1-9 = look
-S strobe (LIVE: one flash) · [ ] nudge beat · - = BPM · 0 whole BPM · ⌫ clear tempo
+S strobe (LIVE: one flash) · [ ] nudge beat · - = BPM · 0 whole BPM · ⌫ clear tempo · , . spin
 L live on/off · K MIDI learn · X mix (faders) · B blackout · O output window · F fullscreen · H hide UI · / keys · TAB auto/manual`;
 
 /**

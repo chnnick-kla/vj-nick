@@ -213,6 +213,7 @@ export function createShapesScene(): ShapesScene {
   let stepTo = 0;
   let lastStepIdx = Number.NaN;
   let flowRot = 0; // continuous drift rotation
+  let spinRot = 0; // the mix's Spin: one direction for every ring
   let smSub = 0; // smoothed levels
   let smBass = 0;
   let smMid = 0;
@@ -291,6 +292,7 @@ export function createShapesScene(): ShapesScene {
       // ---- continuous drift (flowAmount) -----------------------------------------------
       // (held still through the pre-drop break)
       flowRot = (flowRot + dt * (1 - inhale) * flowAmount * (0.08 + 0.45 * smEnergy) * (1 + 2 * build)) % (TAU * 60);
+      spinRot = (spinRot + dt * TAU * (self.spin ?? 0)) % (TAU * 60);
 
       // ---- colours: two tones per bar, toward white with the build -----------------------
       const pal = self.palette?.length ? self.palette : DEFAULT_PALETTE;
@@ -330,7 +332,7 @@ export function createShapesScene(): ShapesScene {
 
         const e = easeOutBack(clamp01((stepPhase - lag) / 0.45));
         const stepped = stepFrom + (stepTo - stepFrom) * e;
-        rot[i] = dir * stepped + offset + (even ? 1 : -1) * flowRot * (1 + 0.12 * i);
+        rot[i] = dir * stepped + offset + (even ? 1 : -1) * flowRot * (1 + 0.12 * i) + spinRot;
 
         const breathe = flowAmount * 0.012 * smMid * Math.sin(t * 1.7 + i * 0.9);
         radius[i] = (0.06 + i * gap) * zoom * (1 + 0.13 * p) + breathe;
@@ -353,7 +355,7 @@ export function createShapesScene(): ShapesScene {
       u.uFill.value = beatAmount * 0.25; // centre fill flash: kept soft, it reads as a strobe
       u.uBeatPhase.value = phase;
       u.uBeatAmt.value = beatAmount;
-      u.uGridRot.value = flowRot * 0.25;
+      u.uGridRot.value = flowRot * 0.25 + spinRot;
       u.uGridScale.value = 0.32 * (1 - 0.3 * build) * zoom;
       // Build shake: jittery offset that grows with the build, kicked harder on each beat.
       const shake = build * build * (0.012 + 0.012 * pulse[0]) * (1 - inhale);
