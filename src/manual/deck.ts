@@ -40,6 +40,14 @@ export class Deck {
     return true;
   }
 
+  /** Show `mode` at `variant` (a recalled cue). Returns false if the mode has no such look right now. */
+  set(mode: Mode, variant: number): boolean {
+    if (variant < 0 || variant >= this.count(mode)) return false;
+    this.mode = mode;
+    this.variants[mode] = variant;
+    return true;
+  }
+
   /** The active mode lost its variants (e.g. the last custom shader was removed): fall back to shapes. */
   validate() {
     if (this.count(this.mode) <= 0) this.mode = 'shapes';

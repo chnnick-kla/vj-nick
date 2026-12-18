@@ -15,13 +15,24 @@ export interface HudInfo {
   /** 0..1 while space is held (manual build), else -1. */
   build: number;
   strobeActive: boolean;
+  /** 'BLACKOUT', 'WHITEOUT' or ''. */
+  output: string;
+  /** Held FX, palette lock and cue notes, joined ('' = none). */
+  fx: string;
   camera: string;
+  /** Auto only: tracker status and input problems, e.g. "LOCKED · NO BASS" ('' in manual). */
+  status: string;
 }
 
+/** Bars in a phrase (the HUD's phrase counter). */
+const PHRASE_BARS = 8;
+
 const KEYS = `SPACE tap = tempo (LIVE: each press = a hit) · hold = build · release = drop
-Q shapes · W tunnel · E camera · T custom · again / 1-9 = look
+Q shapes · W tunnel · E camera · T custom · again / 1-9 = look · \` then 1-9 save cue · SHIFT+1-9 recall cue
 S strobe (LIVE: one flash) · [ ] nudge beat · - = BPM · 0 whole BPM · ⌫ clear tempo · , . spin
-L live on/off · K MIDI learn · X mix (faders) · B blackout · O output window · F fullscreen · H hide UI · / keys · TAB auto/manual`;
+B blackout · N whiteout · P palette lock · hold: Z freeze · G glitch · V trails · I invert · ESC panic (all off)
+L live on/off · K MIDI learn · X mix (faders) · O output window · F fullscreen · H hide UI · / keys
+SHIFT+TAB auto/manual · SHIFT+R record`;
 
 /**
  * The performer's corner readout (PLAN.md Phase 7): mode, look, BPM with a 4-dot bar counter, build bar,
@@ -70,7 +81,7 @@ export class Hud {
     const s = h.state;
     const beatInBar = s.bpm > 0 ? Math.floor(s.barPhase * 4) : -1;
     const bpmText = h.live ? 'NO CLOCK' : h.manual && !h.locked && !h.snapped ? 'TAP SPACE' : s.bpm > 0 ? `${s.bpm.toFixed(h.roundBpm ? 0 : 1)} BPM${h.locked ? '' : '?'}${h.snapped ? ' ♪' : ''}` : '— BPM';
-    const flags = [s.section.toUpperCase(), h.strobeActive ? 'STROBE' : '', h.camera].filter(Boolean).join(' · ');
+    const flags = [h.output, h.status, s.section.toUpperCase(), this.phrase(h), h.strobeActive ? 'STROBE' : '', h.fx, h.camera].filter(Boolean).join(' · ');
     const buildPct = h.build >= 0 ? Math.round(h.build * 100) : -1;
     // Live: the dot lights on each hit and goes out as its pulse plays out.
     const lit = h.live ? (s.beatPulse > 0.3 ? beatInBar : -1) : h.locked ? beatInBar : -1;
@@ -85,5 +96,17 @@ export class Hud {
     this.flags.textContent = flags;
     this.build.hidden = buildPct < 0;
     this.buildFill.style.width = `${Math.max(0, buildPct)}%`;
+  }
+
+  /**
+   * "PHRASE 2 · BAR 3/8": 8-bar phrases counted from the last drop's downbeat (manual: from the tapped "1").
+   * Only with a trusted beat grid (not live, and in auto only once a drop set the downbeat).
+   */
+  private phrase(h: HudInfo) {
+    const s = h.state;
+    if (h.live || !h.locked || s.bpm <= 0 || s.beatIndex < 0 || (!h.manual && s.downbeatIndex < 0)) return '';
+    const bars = Math.floor((s.beatIndex - Math.max(0, s.downbeatIndex)) / 4);
+    if (bars < 0) return '';
+    return `PHRASE ${Math.floor(bars / PHRASE_BARS) + 1} · BAR ${(bars % PHRASE_BARS) + 1}/${PHRASE_BARS}`;
   }
 }

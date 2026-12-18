@@ -17,7 +17,7 @@ function baseState(): MusicState {
   return {
     time: 0, bpm: 128, confidence: 1, beatConfidence: 1, beatPhase: 0, barPhase: 0, beatIndex: -1, lastBeatTime: 0,
     bands: { sub: 0, bass: 0, mid: 0, high: 0 }, levels: { sub: 0.5, bass: 0.5, mid: 0.5, high: 0.5 },
-    energy: 0.8, beatPulse: 0, section: 'calm', buildProgress: 0, sectionStart: 0, dropTime: -1, downbeatIndex: -1, rollRate: 0, expectedDrop: -1, gap: false,
+    energy: 0.8, beatPulse: 0, section: 'calm', buildProgress: 0, sectionStart: 0, dropTime: -1, dropConfidence: 1, downbeatIndex: -1, rollRate: 0, expectedDrop: -1, gap: false,
     kickPresence: 3, spectrum: new Float32Array(64),
   };
 }
@@ -45,12 +45,13 @@ interface Step {
  * Runs a director over segments at `bpm` (beats on offset + k*period; the tracker's beat 0 is at
  * `offset`). Drop segments set dropTime / downbeatIndex to their start beat once noticed.
  */
-function run(d: Director, segs: Seg[], duration: number, opts: { bpm?: number; offset?: number } = {}): Step[] {
+function run(d: Director, segs: Seg[], duration: number, opts: { bpm?: number; offset?: number; dropConfidence?: number } = {}): Step[] {
   const bpm = opts.bpm ?? 128;
   const period = 60 / bpm;
   const offset = opts.offset ?? 0.3;
   const s = baseState();
   s.bpm = bpm;
+  s.dropConfidence = opts.dropConfidence ?? 1;
   const out: Step[] = [];
   let prevBeat = -2;
   let dropTime = -1, downbeat = -1, sectionStart = 0;
@@ -138,6 +139,27 @@ describe('Director: drop', () => {
       expect(steps.slice(i - 30, i).some((s) => s.f.cut && s.f.dropFlash > 0)).toBe(false);
     });
   }
+
+  it('dropConfidence tiers: high = cut + flash, mid = cut only, low = drop palette and a swell, no cut or flash', () => {
+    const { segs, drop, duration } = arrangement();
+    const at = (conf: number) => {
+      const steps = run(newDirector(), segs, duration, { offset: OFFSET, dropConfidence: conf });
+      const i = steps.findIndex((s) => s.t >= drop - 1e-9);
+      const after = steps.slice(i, i + 30);
+      return { before: steps[i - 1].f, at: steps[i].f, flash: Math.max(...after.map((s) => s.f.dropFlash)), later: steps[i + 30].f };
+    };
+    const high = at(0.9), mid = at(0.5), low = at(0.2);
+    expect(high.at.cut).toBe(true);
+    expect(high.flash).toBeGreaterThanOrEqual(0.8);
+    expect(mid.at.cut).toBe(true);
+    expect(mid.flash).toBe(0);
+    expect(mid.at.intensity).toBeCloseTo(1, 3);
+    expect(low.at.cut).toBe(false);
+    expect(low.at.sceneIndex).toBe(low.before.sceneIndex);
+    expect(low.flash).toBe(0);
+    expect(palettesFor('drop')).toContain(low.at.paletteIndex);
+    expect(low.later.intensity).toBeGreaterThan(0.95); // the swell (the build already rose toward it)
+  });
 
   it('the drop flash is a single hit that decays (no repeated drop flashes)', () => {
     const { segs, drop, duration } = arrangement();
@@ -269,6 +291,18 @@ describe('Director: manual scene lock', () => {
     const steps = run(d, segs, duration, { offset: OFFSET });
     expect(steps.every((s) => s.f.sceneIndex === 2)).toBe(true);
     expect(steps.some((s) => s.f.cut)).toBe(false);
+  });
+
+  it('palette lock (P): drops and phrases keep the palette; a direct set still changes it', () => {
+    const d = newDirector();
+    d.paletteIndex = 3;
+    d.paletteLocked = true;
+    const { segs, duration } = arrangement();
+    const steps = run(d, segs, duration, { offset: OFFSET });
+    expect(steps.every((s) => s.f.paletteIndex === 3)).toBe(true);
+    expect(steps.some((s) => s.f.cut)).toBe(true); // scenes still cut on the drop
+    d.paletteIndex = 1; // a recalled cue
+    expect(run(d, [{ section: 'calm', at: 0 }], 1, { offset: OFFSET }).every((s) => s.f.paletteIndex === 1)).toBe(true);
   });
 
   it('after unlocking, the next drop cuts again', () => {

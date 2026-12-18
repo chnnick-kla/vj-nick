@@ -78,7 +78,7 @@
         </form>
       </main>
       <div id="controls" hidden>
-        <button id="mode-btn" title="Manual VJ or automatic (Tab)">Manual</button>
+        <button id="mode-btn" title="Manual VJ or automatic (Shift+Tab)">Manual</button>
         <button id="audio-btn" hidden title="Listen to a mic, line-in or file">Start audio</button>
         <label>Input <select id="source"></select></label>
         <label>Gain <input id="gain" type="range" min="0" max="4" step="0.05" value="1" /></label>
@@ -86,8 +86,9 @@
         <button id="custom-btn" title="Add your own Shadertoy-style shader (C)">Custom…</button>
         <button id="auto-btn" title="Let the director pick scenes (A). Number keys lock a scene.">Auto scenes</button>
         <button id="strobe-btn" title="Strobe (S). Uncapped; open with ?safe=1 for max 3 flashes/s">Strobe off</button>
-        <button id="blackout-btn" title="Blackout (B)">Blackout</button>
-        <button id="record-btn" title="Record what the analyzer hears, with your marks (R). M marks a moment.">Record</button>
+        <button id="blackout-btn" title="Blackout (B)" aria-pressed="false">Blackout</button>
+        <button id="whiteout-btn" title="Whiteout (N): the whole screen white" aria-pressed="false">Whiteout</button>
+        <button id="record-btn" title="Record what the analyzer hears, with your marks (Shift+R). M marks a moment.">Record</button>
         <button id="mix-btn" title="Mix: master, hue, speed, pulse, trails, RGB split, zoom. Faders and knobs map here (X)">Mix</button>
         <button id="midi-btn" title="Map a MIDI controller: learn = press a key, then hit a pad (K)">MIDI</button>
         <button id="output-btn" title="Show the visuals in their own window, for a projector (O)">Output window</button>

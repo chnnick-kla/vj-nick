@@ -112,6 +112,19 @@ describe('FeatureExtractor', () => {
     }
   });
 
+  it('a DC offset is blocked before the FFT: the sub band and RMS read as without it; peak sees the raw input', () => {
+    const clean = sine(40, 1, 0.3);
+    const offset = clean.map((x) => x + 0.1);
+    // After the blocker settles (its 5 Hz pole: ~32 ms) on the offset that starts at sample 0.
+    const settled = (fs: Feature[]) => fs.filter((f) => f.time > 0.25);
+    const a = settled(extract(clean)), b = settled(extract(offset));
+    for (let i = 0; i < a.length; i++) {
+      expect(Math.abs(b[i].bands.sub - a[i].bands.sub)).toBeLessThan(0.02 * a[i].bands.sub);
+      expect(Math.abs(b[i].rms - a[i].rms)).toBeLessThan(0.02 * a[i].rms);
+    }
+    expect(Math.max(...b.map((f) => f.peak))).toBeCloseTo(0.4, 2);
+  });
+
   it('is independent of block size (one block vs 128-sample blocks vs random blocks)', () => {
     const { pcm } = makeTrack({ duration: 3, tempo: [{ bpm: 128 }], groove: GROOVES.house, noise: 0.05 });
     const rng = mulberry32(42);

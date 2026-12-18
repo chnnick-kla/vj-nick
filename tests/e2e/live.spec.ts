@@ -139,12 +139,12 @@ test('finger drumming at 8 presses/s: the measured output stays within 3 flashes
   expect(max).toBeLessThanOrEqual(3);
 });
 
-test('L goes back to the beat clock (and Tab still goes to auto)', async ({ page }) => {
+test('L goes back to the beat clock (and Shift+Tab still goes to auto)', async ({ page }) => {
   await key(page, 'keydown', 'KeyL', 'l');
   await key(page, 'keyup', 'KeyL', 'l');
   await expect(page.locator('#hud .mode')).toHaveText('MANUAL');
   await expect(page.locator('#mode-btn')).toHaveText('Manual');
-  await key(page, 'keydown', 'Tab', 'Tab');
+  await page.evaluate(() => window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Tab', key: 'Tab', shiftKey: true, bubbles: true })));
   await expect(page.locator('#hud .mode')).toHaveText('AUTO');
 });
 

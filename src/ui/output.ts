@@ -1,7 +1,9 @@
+import { lockEscape } from './popout.ts';
+
 /** Full-screen toggle for the output (projector/TV). Pop-out window comes in Phase 4. */
 export function toggleFullscreen() {
   if (document.fullscreenElement) void document.exitFullscreen();
-  else void document.documentElement.requestFullscreen();
+  else void document.documentElement.requestFullscreen().then(() => lockEscape(document), () => {});
 }
 
 /**

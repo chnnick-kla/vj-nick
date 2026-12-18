@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { type KeyAction, MidiMap, parseMessage, relDelta } from '../../src/midi/map.ts';
+import { type KeyAction, type KeyBinding, keyLabel, MidiMap, parseMessage, relDelta } from '../../src/midi/map.ts';
 
 const noteOn = (n: number, v = 100, ch = 1) => [0x90 | (ch - 1), n, v];
 const noteOff = (n: number, ch = 1) => [0x80 | (ch - 1), n, 0];
 const cc = (n: number, v: number, ch = 1) => [0xb0 | (ch - 1), n, v];
 const SPACE = { code: 'Space', key: ' ' };
 
-function learned(control: number[], key = SPACE) {
+function learned(control: number[], key: KeyBinding = SPACE) {
   const m = new MidiMap();
   m.startLearn();
   m.learnKeyPressed(key);
@@ -23,6 +23,28 @@ describe('parseMessage', () => {
     expect(parseMessage(cc(7, 63))!.on).toBe(false);
     expect(parseMessage([0xf8])).toBeNull();
     expect(parseMessage([0xe0, 0, 64])).toBeNull(); // pitch bend
+  });
+});
+
+describe('Shift through bindings (stage bug 3)', () => {
+  it('a pad learned as Shift+Tab plays Shift+Tab; plain keys carry no shift', () => {
+    const m = learned(noteOn(40), { code: 'Tab', key: 'Tab', shift: true });
+    m.handle(noteOff(40));
+    expect(m.handle(noteOn(40))).toEqual({ code: 'Tab', key: 'Tab', shift: true, type: 'keydown' });
+    expect(m.handle(noteOff(40))).toEqual({ code: 'Tab', key: 'Tab', shift: true, type: 'keyup' });
+    const p = learned(noteOn(41), { code: 'KeyB', key: 'b', shift: false });
+    p.handle(noteOff(41));
+    expect(p.handle(noteOn(41))).toEqual({ code: 'KeyB', key: 'b', type: 'keydown' });
+  });
+
+  it('shift survives save and load, and reads as Shift+key in the list', () => {
+    const m = learned(noteOn(42), { code: 'Digit1', key: '!', shift: true });
+    const n = new MidiMap();
+    n.load(m.toJSON());
+    expect(n.list()[0].key).toEqual({ code: 'Digit1', key: '!', shift: true });
+    expect(keyLabel(n.list()[0].key!)).toBe('Shift+1');
+    expect(keyLabel({ code: 'Tab', key: 'Tab', shift: true })).toBe('Shift+Tab');
+    expect(keyLabel({ code: 'KeyB', key: 'b' })).toBe('B');
   });
 });
 

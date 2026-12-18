@@ -10,7 +10,7 @@ function state(bpm: number): MusicState {
   return {
     time: 0, bpm, confidence: 0, beatConfidence: 0, beatPhase: 0, barPhase: 0, beatIndex: 0, lastBeatTime: 0,
     bands: { sub: 0, bass: 0, mid: 0, high: 0 }, levels: { sub: 0, bass: 0, mid: 0, high: 0 },
-    energy: 0.5, beatPulse: 0, section: 'calm', buildProgress: 0, sectionStart: 0, dropTime: -1, downbeatIndex: 0, rollRate: 0, expectedDrop: -1, gap: false,
+    energy: 0.5, beatPulse: 0, section: 'calm', buildProgress: 0, sectionStart: 0, dropTime: -1, dropConfidence: 1, downbeatIndex: 0, rollRate: 0, expectedDrop: -1, gap: false,
     kickPresence: 1, spectrum: new Float32Array(0),
   };
 }

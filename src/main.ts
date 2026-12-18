@@ -1,3 +1,4 @@
+import { AutoStatusTracker, InputHealth, type Health } from './audio/health.ts';
 import { AudioInput, SupersededError } from './audio/input.ts';
 import { InputRecorder } from './audio/recorder.ts';
 import { advanceTo, applyFrame, musicState, resetMusicState } from './state/musicState.ts';
@@ -14,7 +15,8 @@ import { MidiInput } from './midi/midi.ts';
 import { MidiPanel } from './ui/midiPanel.ts';
 import { MixPanel } from './ui/mixPanel.ts';
 import { trackPointer } from './ui/pointer.ts';
-import { Renderer } from './visuals/renderer.ts';
+import { Renderer, type Fx } from './visuals/renderer.ts';
+import { StatusLine } from './ui/status.ts';
 import { fillSoundTexture } from './visuals/custom/shadertoy.ts';
 import { SCENES } from './visuals/scenes/index.ts';
 import { StartScreen, checkSupport, type StartChoice } from './ui/startScreen.ts';
@@ -37,21 +39,34 @@ const sourceSel = $<HTMLSelectElement>('#source');
 const fileInput = $<HTMLInputElement>('#file');
 const fileBtn = $<HTMLButtonElement>('#file-btn');
 const gainInput = $<HTMLInputElement>('#gain');
-const errorEl = $('#error');
+/** The message line: errors, plus GPU / audio / input / camera trouble while it lasts. */
+const status = new StatusLine($('#error'));
 
 const debug = new DebugOverlay();
 const input = new AudioInput();
 /** Tempo confidence the audio tracker needs before manual taps snap to its BPM. */
 const SNAP_CONFIDENCE = 0.5;
+/** Auto HUD: input problems and the one-word tracker state (analysis frames are one per 512-sample hop). */
+let inputHealth = new InputHealth(input.ctx.sampleRate / 512);
+let health: Health = { quiet: false, clipping: false, noBass: false };
+const autoStatus = new AutoStatusTracker();
 input.onFrame = (msg) => {
-  applyFrame(msg);
+  applyFrame(msg, !manual.enabled);
   debug.onFrame(msg);
+  health = inputHealth.update(msg.feature);
   manual.audioBpm = msg.beat.confidence >= SNAP_CONFIDENCE ? msg.beat.bpm : 0;
 };
+input.onStatus = (kind, text) => {
+  // A lost input came back (re-opened by AudioInput): the picker shows it again.
+  if (kind === 'input' && !text && status.get('input')) void refreshDevices();
+  status.set(kind, text);
+};
+cameraSource.onStatus = (text) => status.set('camera', text);
 input.onSourceChange = () => {
   stopRecording(); // one recording = one source, so mark times stay valid
   resetMusicState();
   debug.reset();
+  inputHealth = new InputHealth(input.ctx.sampleRate / 512);
 };
 
 if (!support.webgl2) {
@@ -60,6 +75,7 @@ if (!support.webgl2) {
   throw new Error('Drop needs WebGL 2');
 }
 const renderer = new Renderer($('#app'), [...SCENES]);
+renderer.onContextStatus = (text, ms) => status.set('gpu', text, ms);
 const mouse = trackPointer(renderer.canvas);
 const customPanel = new CustomPanel(renderer, {
   fillSound: (out) => {
@@ -80,6 +96,7 @@ if (sceneParam) renderer.setSceneByName(sceneParam);
 $<HTMLButtonElement>('#hide-btn').onclick = () => toggleUi(true);
 
 const manual = new ManualController(renderer, SCENES.length);
+renderer.onFallback = () => manual.sceneFellBack();
 const hud = new Hud();
 const modeBtn = $<HTMLButtonElement>('#mode-btn');
 /** Auto mode's strobe toggle (manual mode fires bursts with S instead). */
@@ -87,6 +104,7 @@ let autoStrobe = false;
 
 const strobeBtn = $<HTMLButtonElement>('#strobe-btn');
 const blackoutBtn = $<HTMLButtonElement>('#blackout-btn');
+const whiteoutBtn = $<HTMLButtonElement>('#whiteout-btn');
 const autoBtn = $<HTMLButtonElement>('#auto-btn');
 function setStrobe(on: boolean) {
   autoStrobe = on;
@@ -109,9 +127,36 @@ function syncMode() {
   setStrobe(autoStrobe);
   syncAuto();
 }
+/** Blackout (B) and whiteout (N) cut on the next frame and are exclusive: turning one on turns the other off. */
 function setBlackout(on: boolean) {
   renderer.blackout = on;
-  blackoutBtn.setAttribute('aria-pressed', String(on));
+  if (on) renderer.whiteout = false;
+  syncOut();
+}
+function setWhiteout(on: boolean) {
+  renderer.whiteout = on;
+  if (on) renderer.blackout = false;
+  syncOut();
+}
+function syncOut() {
+  blackoutBtn.setAttribute('aria-pressed', String(renderer.blackout));
+  whiteoutBtn.setAttribute('aria-pressed', String(renderer.whiteout));
+}
+/** Momentary FX: on while the key (or a pad learned as it) is held. */
+const FX_KEYS: Readonly<Record<string, keyof Fx>> = { KeyZ: 'freeze', KeyG: 'glitch', KeyV: 'trails', KeyI: 'invert' };
+const FX_LABEL: Readonly<Record<keyof Fx, string>> = { freeze: 'FREEZE', glitch: 'GLITCH', trails: 'TRAILS', invert: 'INVERT' };
+/**
+ * Esc: back to a clean state without leaving the show. Blackout, whiteout, FX, palette lock, a held build
+ * (no drop) and a held strobe are released, and the mix goes back to its defaults. The look, the tempo and
+ * the mode stay.
+ */
+function panic() {
+  setBlackout(false);
+  setWhiteout(false);
+  for (const k of Object.keys(renderer.fx) as (keyof Fx)[]) renderer.fx[k] = false;
+  renderer.director.paletteLocked = false;
+  manual.panic();
+  renderer.params.resetAll();
 }
 function syncAuto() {
   autoBtn.setAttribute('aria-pressed', String(!renderer.director.sceneLocked));
@@ -139,14 +184,15 @@ modeBtn.onclick = () => {
   } else setManual(false);
 };
 blackoutBtn.onclick = () => setBlackout(!renderer.blackout);
+whiteoutBtn.onclick = () => setWhiteout(!renderer.whiteout);
 autoBtn.onclick = () => {
   renderer.autoScene();
   syncAuto();
 };
 
-// Record input (R): saves exactly what the analyzer heard (mono, after gain) as a WAV, plus the marks
-// taken meanwhile with their time in the WAV, so a room test can be replayed offline
-// (npm run analyze -- rec.wav rec-marks.json).
+// Record input (Shift+R: a plain R was too easy to hit mid-set): saves exactly what the analyzer heard (mono,
+// after gain) as a WAV, plus the marks taken meanwhile with their time in the WAV, so a room test can be
+// replayed offline (npm run analyze -- rec.wav rec-marks.json).
 const recorder = new InputRecorder();
 const recordBtn = $<HTMLButtonElement>('#record-btn');
 let marksFrom = 0;
@@ -203,11 +249,11 @@ async function refreshDevices() {
 
 function showError(prefix: string, e: unknown) {
   if (e instanceof SupersededError) return; // a newer pick replaced this one
-  errorEl.textContent = `${prefix}: ${(e as Error).message}`;
+  status.set('error', `${prefix}: ${(e as Error).message}`);
 }
 
 async function useMic(deviceId?: string) {
-  errorEl.textContent = '';
+  status.set('error', null);
   try {
     await input.useMic(deviceId);
   } catch (e) {
@@ -304,8 +350,12 @@ function syncStrobeTitle() {
   strobeBtn.title = renderer.strobe.capped ? 'Strobe (S). Flash limit on: at most 3 flashes/s' : 'Strobe (S). No flash limit';
 }
 audioBtn.onclick = () => {
-  startAudio().catch((e) => (errorEl.textContent = `Could not start audio: ${(e as Error).message}`));
+  startAudio().catch((e) => status.set('error', `Could not start audio: ${(e as Error).message}`));
 };
+// Inputs plugged in or out: keep the picker current (AudioInput re-opens a lost input by itself).
+navigator.mediaDevices?.addEventListener?.('devicechange', () => {
+  if (audioStarted) void refreshDevices();
+});
 sourceSel.onchange = () => {
   if (sourceSel.value !== 'file') void useMic(sourceSel.value);
 };
@@ -314,7 +364,7 @@ fileInput.onchange = async () => {
   const file = fileInput.files?.[0];
   fileInput.value = ''; // so picking the same file again still fires change
   if (!file) return;
-  errorEl.textContent = '';
+  status.set('error', null);
   try {
     await input.useFile(file);
     debug.source = input.sourceLabel;
@@ -355,6 +405,8 @@ function eventTime(e: Event) {
  */
 const keyboardHeld = new Set<string>();
 const isMidi = (e: KeyboardEvent) => !!(e as { fromMidi?: boolean }).fromMidi;
+/** Modifier keys alone are never learned (Shift is learned with the key it goes with). */
+const MODIFIERS = new Set(['Shift', 'Control', 'Alt', 'Meta']);
 function onKeyDown(e: KeyboardEvent) {
   if (!isMidi(e)) keyboardHeld.add(e.code);
   // The start screen is a normal form (Tab, arrows, Enter); performer keys start with the show.
@@ -376,16 +428,28 @@ function onKeyDown(e: KeyboardEvent) {
   if (midi.map.learn !== 'off' && !midi.map.pendingParam && !e.repeat && !(e as { fromMidi?: boolean }).fromMidi) {
     e.preventDefault();
     if (e.key === 'Escape') midi.cancelLearn();
-    else {
-      midi.map.learnKeyPressed({ code: e.code, key: e.key });
+    else if (!MODIFIERS.has(e.key)) {
+      // Shift is part of the binding (Shift+Tab, Shift+1 recall): Shift then the key learns both.
+      midi.map.learnKeyPressed({ code: e.code, key: e.key, shift: e.shiftKey });
       midi.onChange();
     }
     return;
   }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === 'Escape') {
+    if (!e.repeat) panic();
+    return;
+  }
+  const fx = FX_KEYS[e.code];
+  if (fx) {
+    e.preventDefault();
+    renderer.fx[fx] = true;
+    return;
+  }
+  // Shift+Tab: auto / manual. A stray Tab (next to Q) would leave manual and reset the clock, so it does nothing.
   if (e.key === 'Tab') {
     e.preventDefault();
-    if (!e.repeat) setManual(!manual.enabled);
+    if (e.shiftKey && !e.repeat) setManual(!manual.enabled);
     return;
   }
   if (manual.enabled && running && manual.keyDown(e, eventTime(e))) {
@@ -404,8 +468,10 @@ function onKeyDown(e: KeyboardEvent) {
   if (e.key === 'k' || e.key === 'K') midi.startLearn();
   if (e.key === 'x' || e.key === 'X') mixPanel.toggle();
   if (e.key === 'h' || e.key === 'H') cycleUi();
-  if (e.key === 'r' || e.key === 'R') (recorder.active ? stopRecording() : startRecording());
+  if (e.code === 'KeyR' && e.shiftKey) (recorder.active ? stopRecording() : startRecording());
   if (e.key === 'b' || e.key === 'B') setBlackout(!renderer.blackout);
+  if (e.key === 'n' || e.key === 'N') setWhiteout(!renderer.whiteout);
+  if (e.key === 'p' || e.key === 'P') renderer.director.paletteLocked = !renderer.director.paletteLocked;
   if (!manual.enabled) {
     if (e.key === 's' || e.key === 'S') setStrobe(!autoStrobe);
     if (e.key === 'a' || e.key === 'A') renderer.autoScene();
@@ -418,6 +484,8 @@ function onKeyDown(e: KeyboardEvent) {
 }
 function onKeyUp(e: KeyboardEvent) {
   if (!isMidi(e)) keyboardHeld.delete(e.code);
+  const fx = FX_KEYS[e.code];
+  if (fx) renderer.fx[fx] = false;
   if (manual.enabled && manual.keyUp(e, eventTime(e))) e.preventDefault();
 }
 /**
@@ -437,6 +505,7 @@ function releaseKeyboard() {
   const pads = midi.map.heldCodes();
   const lost = (code: string) => keyboardHeld.has(code) && !pads.has(code);
   manual.releaseHeld({ space: lost('Space'), strobe: lost('KeyS') });
+  for (const [code, fx] of Object.entries(FX_KEYS)) if (lost(code)) renderer.fx[fx] = false;
   keyboardHeld.clear();
 }
 window.addEventListener('keydown', onKeyDown);
@@ -464,6 +533,7 @@ renderer.params.onChange = (id) => {
   mixPanel.sync(id);
   mixPanel.refresh();
 };
+midi.onClock = (kind, timeStamp) => manual.clockIn(kind, timeStamp / 1000);
 midi.onChange = () => {
   midiPanel.render();
   mixPanel.render();
@@ -472,7 +542,7 @@ midi.onAction = (a, timeStamp) => {
   // The same handlers as the keyboard; a plain object, so its time is the MIDI event's (same clock as ours).
   const e = {
     type: a.type, code: a.code, key: a.key, timeStamp, repeat: false, fromMidi: true,
-    shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, target: null, view: null, preventDefault() {},
+    shiftKey: !!a.shift, ctrlKey: false, altKey: false, metaKey: false, target: null, view: null, preventDefault() {},
   } as unknown as KeyboardEvent;
   if (a.type === 'keydown') onKeyDown(e);
   else onKeyUp(e);
@@ -490,7 +560,7 @@ output.onChange = () => {
 };
 function toggleOutput() {
   if (output.isOpen) output.close();
-  else if (!output.open()) errorEl.textContent = 'The browser blocked the output window: allow pop-ups for this site.';
+  else if (!output.open()) status.set('error', 'The browser blocked the output window: allow pop-ups for this site.');
 }
 outputBtn.onclick = toggleOutput;
 // Leaving or reloading this page takes the pop-out with it (it has nothing to show on its own).
@@ -548,7 +618,16 @@ function loop(now: number) {
     snapped: manual.enabled && manual.performer.tempo.snapped,
     build: manual.enabled && manual.performer.building ? manual.performer.buildProgressAt(now / 1000) : -1,
     strobeActive: renderer.strobe.flashes.length > 0,
+    output: renderer.blackout ? 'BLACKOUT' : renderer.whiteout ? 'WHITEOUT' : '',
+    fx: [
+      ...(Object.keys(FX_LABEL) as (keyof Fx)[]).filter((k) => renderer.fx[k]).map((k) => FX_LABEL[k]),
+      renderer.director.paletteLocked ? 'PALETTE LOCK' : '',
+      manual.clockLocked(now / 1000) ? 'MIDI CLOCK' : '',
+      manual.enabled ? manual.cueText(now / 1000) : '',
+    ].filter(Boolean).join(' · '),
     camera: [manual.enabled ? manual.cameraLabel : '', midiPanel.learnText, renderer.params.summary()].filter(Boolean).join(' · '),
+    status: manual.enabled || !audioRunning ? '' : [autoStatus.update(musicState, musicState.section, health, musicState.time),
+      health.clipping ? 'CLIPPING' : '', health.noBass ? 'NO BASS' : ''].filter(Boolean).join(' · '),
   });
   debug.scene = renderer.sceneName;
   debug.gate = renderer.beatGate.value;

@@ -61,6 +61,7 @@ export function runDemoClock(bpm: number, now: number, buildProgress = 0, story 
       }
       if (part.section === 'drop' && s.dropTime !== start * period) {
         s.dropTime = start * period;
+        s.dropConfidence = 1;
         s.downbeatIndex = start;
       }
       break;

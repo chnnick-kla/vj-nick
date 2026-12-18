@@ -102,5 +102,14 @@ export class OutputWindow {
 
 export function toggleFullscreenIn(doc: Document) {
   if (doc.fullscreenElement) void doc.exitFullscreen();
-  else void doc.documentElement.requestFullscreen().catch(() => {});
+  else void doc.documentElement.requestFullscreen().then(() => lockEscape(doc), () => {});
+}
+
+/**
+ * Esc is the panic key: in full screen, Chrome's Keyboard Lock hands it to the page (holding Esc still
+ * leaves full screen), so a panic doesn't also drop the projector out of full screen.
+ */
+export function lockEscape(doc: Document) {
+  const kb = (doc.defaultView?.navigator as { keyboard?: { lock?(keys: string[]): Promise<void> } } | undefined)?.keyboard;
+  kb?.lock?.(['Escape']).catch(() => {});
 }

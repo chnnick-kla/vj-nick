@@ -19,6 +19,12 @@ export interface SectionState {
   /** How the last drop was found: out of a build, out of a breakdown, or after a short pre-drop gap. */
   dropVia: '' | 'build' | 'breakdown' | 'gap';
   /**
+   * 0..1, how sure we are the last drop is one: the returning kick's strength and the spectral-tilt jump
+   * (DROP_CONF_*). Capped under the mid tier during the warm-up / new-track guard. The director tiers the
+   * hit on it (high: cut + flash + strobe gate, mid: cut, low: palette + swell).
+   */
+  dropConfidence: number;
+  /**
    * Snare-roll stage of the build, as hits per beat (1, 2, 4, 8 = quarters to 32nds); 0 outside builds
    * and during a pre-drop break. Predicted from the phrase position, not heard: producers lay rolls out
    * in halving stages that end on the drop (8 bars: 4 of quarters, 2 of 8ths, 1 of 16ths, 1 of 32nds).
@@ -98,11 +104,31 @@ const SHORT_GAP_RECUR_BARS = 2.25;
 /** A drop inside a drop section only this far in. */
 const DROP_RETRIGGER_BARS = 4;
 /**
+ * A kick that comes back in a build without a drop (too weak, no jump, or too early) holds the build this
+ * long: builds often bring the kick in for a beat or a bar. If the kick is still there after it: calm.
+ */
+const REJECT_HOLD_BARS = 2;
+/**
  * Every route: the returning kick's raw sub peak must reach this fraction of the track's loudest kicks so
  * far. Real drops bring the bass back at full weight (median 0.9 of the track's level); mid-build kick-ins
  * and fills come back weak (median 0.3).
  */
 const DROP_MIN_STRENGTH = 0.45;
+/**
+ * Every route: the spectral tilt (fast sub / fast mid+high, over the same ratio on 1 s EMAs) must jump at
+ * least this much. A gain change (a mixer fader; the Gain slider is also rescaled, see gainChanged) moves
+ * every band together and leaves it near 1; real drops bring the sub back against the rest (SSME dev: hits
+ * q25 3.4, false drops at a fader's return median 2.0). Higher lines (1.5, 2) cut more of those but cost
+ * real drops on the held-out split, and those false drops already land in the low tier below.
+ */
+const DROP_MIN_TILT = 1.2;
+/**
+ * dropConfidence = DROP_CONF_STRENGTH * strength + (1 - it) * tilt jump, each mapped to 0..1 over these
+ * ranges. SSME precision (±3 s) by tier (director: 0.4 / 0.7): dev 8% / 17% / 34%, held-out test 8% / 21% / 39%.
+ */
+const DROP_CONF_STRENGTH = 0.3;
+const CONF_STRENGTH_RANGE = [DROP_MIN_STRENGTH, 0.95];
+const CONF_TILT_RANGE = [1.5, 5];
 /** Half-life of the "loudest so far" references (s): long enough to span a track, short enough for a DJ set. */
 const TRACK_REF_HALF_LIFE = 90;
 /** Build lengths in bars (EDM builds sit on 8/16/32-bar phrases; most run 8 or 16). */
@@ -119,6 +145,20 @@ const RMS_FAST_SECONDS = 0.05;
 const RMS_SLOW_SECONDS = 1;
 /** Below this RMS the input is treated as silence (no section changes). */
 const SILENCE_RMS = 1e-5;
+/**
+ * Warm-up and new-track guard: a drop in the first WARMUP_BARS of sound (the references are still learning
+ * the track), or NEW_TRACK_BARS after a tempo jump or a level gap (a track change), is capped at the low
+ * tier (palette + swell, no cut). Blocking those drops outright cost 10 of 89 hits on the held-out split.
+ */
+const WARMUP_BARS = 16;
+const NEW_TRACK_BARS = 8;
+/** dropConfidence cap while guarded: just under the director's mid tier (0.4). */
+const GUARDED_CONFIDENCE = 0.39;
+/** A tempo change this big (relative) between frames is a jump, not the PLL's trim. */
+const TEMPO_JUMP_RATIO = 0.025;
+/** Level gap: the fast RMS this far under the track's level (-30 dB) for this long. Pre-drop breaks are 1 beat to 1 bar. */
+const LEVEL_GAP_RATIO = 0.03;
+const LEVEL_GAP_SECONDS = 3;
 
 /**
  * Buildup / drop / breakdown detector (PLAN.md "How buildups and drops are detected"). Pure and
@@ -140,6 +180,9 @@ export class SectionDetector {
   /** Long decaying peak of the slow sub level (full-groove level of this track). */
   private trackSlowRef = 0;
   private hi = 0;
+  /** Mid + high bands, fast and slow: the spectral tilt (sub vs the rest) a drop changes and a gain change doesn't. */
+  private upFast = 0;
+  private upSlow = 0;
   private flux = 0;
   private hiMin = Infinity;
   private fluxMin = Infinity;
@@ -163,9 +206,17 @@ export class SectionDetector {
   private kickBackAt = -1;
   private kickBackBeat: BeatState | null = null;
   private kickBackVia: SectionState['dropVia'] = '';
+  /** A rejected drop in a build: when the kick came back (the build is held, see REJECT_HOLD_BARS). */
+  private holdSince = -1;
   private rmsFast = 0;
   private rmsSlow = 0;
   private quietSince = -1;
+  /** Warm-up / new-track guard: first sound, last tempo, the track's RMS level, a level gap in progress. */
+  private soundStart = -1;
+  private guardFrom = -1;
+  private lastBpm = 0;
+  private trackRms = 0;
+  private levelGapSince = -1;
   /** Phrase-aligned start of the current build, and its expected length in bars. */
   private buildStart = -1;
   private buildBars = BUILD_LENGTHS[0];
@@ -174,7 +225,7 @@ export class SectionDetector {
   private frames = 0;
   private now = 0;
   private readonly st: SectionState = {
-    section: 'calm', buildProgress: 0, sectionStart: 0, dropTime: -1, downbeatIndex: -1, dropVia: '', rollRate: 0, expectedDrop: -1, gap: false,
+    section: 'calm', buildProgress: 0, sectionStart: 0, dropTime: -1, downbeatIndex: -1, dropVia: '', dropConfidence: 0, rollRate: 0, expectedDrop: -1, gap: false,
   };
 
   constructor(private readonly frameRate: number) {
@@ -189,6 +240,8 @@ export class SectionDetector {
     this.lowSlow = ema(this.lowSlow, f.bands.sub, LOW_SLOW_SECONDS);
     this.lowGap = ema(this.lowGap, f.bands.sub, SHORT_GAP_SECONDS);
     this.hi = ema(this.hi, f.bands.high, EXCITE_SECONDS);
+    this.upFast = ema(this.upFast, f.bands.mid + f.bands.high, LOW_FAST_SECONDS);
+    this.upSlow = ema(this.upSlow, f.bands.mid + f.bands.high, LOW_SLOW_SECONDS);
     this.flux = ema(this.flux, f.flux, EXCITE_SECONDS);
     this.lowHist[this.lowHistPos++ % this.lowHist.length] = this.lowSlow;
     this.trackSlowRef = Math.max(this.lowSlow, this.trackSlowRef * Math.pow(0.5, 1 / (TRACK_REF_HALF_LIFE * this.frameRate)));
@@ -200,6 +253,7 @@ export class SectionDetector {
     if (!this.st.gap) this.rmsSlow = ema(this.rmsSlow, f.rms, RMS_SLOW_SECONDS); // held through a break
 
     const bar = 4 * (60 / (beat.bpm || 128));
+    this.newTrack(f, beat);
     if (f.rms < SILENCE_RMS || this.frames < this.frameRate) {
       // Digital silence inside a build is the pre-drop break at its purest.
       const s = this.st;
@@ -213,7 +267,15 @@ export class SectionDetector {
     const kickBack = this.lowFast > KICK_BACK_RATIO * this.lowRef;
     const kickless = this.lowSlow < KICKLESS_RATIO * this.lowRef && !kickBack;
 
-    if (kickless && this.kicklessSince < 0 && this.kickBackAt < 0) {
+    if (kickless && this.kicklessSince < 0 && this.kickBackAt < 0 && this.holdSince >= 0) {
+      // The kick left again within the hold: the same build goes on (its start, progress and minima).
+      // The build label goes on, but this is a fresh kickless run: it must last DROP_MIN_BUILD_BARS before
+      // the kick's return can drop (resuming the old run let quick kick-ins through as drops).
+      this.kicklessSince = this.now;
+      this.kicklessFrames = 0;
+      this.lowKicklessMean = 0;
+      this.holdSince = -1;
+    } else if (kickless && this.kicklessSince < 0 && this.kickBackAt < 0) {
       this.kicklessSince = this.now;
       // The slow EMA crosses KICKLESS_RATIO late: after a clean cut from level L it takes
       // tau * ln(L / level now). L = the highest slow level of the last 1 s (longer windows over-correct when the sub fades out gradually).
@@ -241,7 +303,7 @@ export class SectionDetector {
         this.kickBackAt = this.now;
         this.kickBackBeat = { ...beat };
         this.kickBackVia = s.section === 'build' ? 'build' : 'breakdown';
-      } else if (s.section === 'breakdown' || s.section === 'build') this.enter('calm', this.now);
+      } else if (s.section === 'breakdown' || s.section === 'build') this.reject(this.now);
       this.kicklessSince = -1;
     } else if (this.kicklessSince >= 0) {
       const rise = Math.max(Math.log2(this.hi / (this.hiMin + 1e-12)), Math.log2(this.flux / (this.fluxMin + 1e-12)));
@@ -261,14 +323,16 @@ export class SectionDetector {
       }
     } else if (s.section === 'drop' && inSection >= DROP_MAX_BARS * bar) {
       this.enter('calm', this.now);
+    } else if (this.holdSince >= 0 && this.now - this.holdSince >= REJECT_HOLD_BARS * bar) {
+      this.enter('calm', this.holdSince); // the kick came back for good: it was not a build
     }
 
     if (this.kickBackAt >= 0) {
       if (this.lowFast > DROP_JUMP * this.lowKicklessMean) {
-        this.drop(this.kickBackBeat!, this.kickBackAt, this.kickBackVia);
+        if (!this.drop(this.kickBackBeat!, this.kickBackAt, this.kickBackVia)) this.reject(this.kickBackAt);
         this.kickBackAt = -1;
       } else if (this.now - this.kickBackAt > bar / 4) {
-        this.enter('calm', this.kickBackAt); // the kick came back without a hit
+        this.reject(this.kickBackAt); // the kick came back without a hit
         this.kickBackAt = -1;
       }
     }
@@ -277,6 +341,41 @@ export class SectionDetector {
 
   state(): SectionState {
     return this.st;
+  }
+
+  /**
+   * The Gain slider moved from `from` to `to`: rescale every level the detector remembers, so the change
+   * reads as no change (turning the gain up must not look like the bass coming back). A mute (gain ~0)
+   * needs nothing: the input is silence, which changes no section.
+   */
+  gainChanged(from: number, to: number) {
+    if (!(from > 0.01 && to > 0.01) || from === to) return;
+    const k = to / from;
+    this.lowFast *= k; this.lowSlow *= k; this.lowRef *= k; this.trackRef *= k; this.trackSlowRef *= k;
+    this.lowGap *= k; this.lowBeforeGap *= k; this.lowKicklessMean *= k;
+    this.hi *= k; this.hiMin *= k; this.upFast *= k; this.upSlow *= k; this.rmsFast *= k; this.rmsSlow *= k; this.trackRms *= k;
+    this.subRecent = this.subRecent.map((x) => x * k);
+    for (let i = 0; i < this.lowHist.length; i++) this.lowHist[i] *= k;
+  }
+
+  /** Notes the first sound, tempo jumps and level gaps, for the guard in drop(). */
+  private newTrack(f: Feature, beat: BeatState) {
+    if (this.soundStart < 0 && f.rms >= SILENCE_RMS) this.soundStart = this.now;
+    this.trackRms = Math.max(this.rmsSlow, this.trackRms * Math.pow(0.5, 1 / (TRACK_REF_HALF_LIFE * this.frameRate)));
+    if (this.rmsFast < LEVEL_GAP_RATIO * this.trackRms) {
+      if (this.levelGapSince < 0) this.levelGapSince = this.now;
+    } else {
+      if (this.levelGapSince >= 0 && this.now - this.levelGapSince >= LEVEL_GAP_SECONDS) this.guardFrom = this.now;
+      this.levelGapSince = -1;
+    }
+    if (beat.bpm > 0) {
+      if (this.lastBpm > 0 && Math.abs(beat.bpm - this.lastBpm) > TEMPO_JUMP_RATIO * this.lastBpm) this.guardFrom = this.now;
+      this.lastBpm = beat.bpm;
+    }
+  }
+
+  private guarded(bar: number) {
+    return this.soundStart < 0 || this.now - this.soundStart < WARMUP_BARS * bar || (this.guardFrom >= 0 && this.now - this.guardFrom < NEW_TRACK_BARS * bar);
   }
 
   /**
@@ -315,8 +414,17 @@ export class SectionDetector {
     if (!ok) return false;
     this.kicklessSince = -1;
     this.kickBackAt = -1;
-    this.drop(beat, this.now, 'gap');
+    if (!this.drop(beat, this.now, 'gap')) this.reject(this.now);
     return true;
+  }
+
+  /**
+   * A kick came back at `at` but it is not a drop. In a build, hold the build (it goes on if the kick
+   * leaves again within REJECT_HOLD_BARS); otherwise the groove is back: calm.
+   */
+  private reject(at: number) {
+    if (this.st.section !== 'build') this.enter('calm', at);
+    else if (this.holdSince < 0) this.holdSince = at;
   }
 
   /** Expected drop and roll stage from the build's position in its phrase. */
@@ -378,16 +486,21 @@ export class SectionDetector {
       st.gap = false;
       this.buildStart = -1;
       this.quietSince = -1;
+      this.holdSince = -1;
     }
   }
 
-  /** Snap the drop at time `at` to the nearest predicted beat (the one just passed, or the next). */
-  private drop(beat: BeatState, at: number, via: SectionState['dropVia']) {
+  /**
+   * Snap the drop at time `at` to the nearest predicted beat (the one just passed, or the next). Returns
+   * false if it is not a drop after all (the caller decides what the section does then).
+   */
+  private drop(beat: BeatState, at: number, via: SectionState['dropVia']): boolean {
     // Real drops bring the bass back at full weight; mid-build kick-ins and fills come back weak.
-    if (Math.max(...this.subRecent) < DROP_MIN_STRENGTH * this.trackRef) {
-      this.enter('calm', at);
-      return;
-    }
+    const strength = Math.max(...this.subRecent) / (this.trackRef + 1e-12);
+    if (strength < DROP_MIN_STRENGTH) return false;
+    const tilt = (this.lowFast / (this.upFast + 1e-12)) / (this.lowSlow / (this.upSlow + 1e-12) + 1e-12);
+    if (tilt < DROP_MIN_TILT) return false;
+    const guarded = this.guarded(4 * (60 / (beat.bpm || 128)));
     let time = at;
     let index = -1;
     if (beat.bpm > 0) {
@@ -403,8 +516,13 @@ export class SectionDetector {
       this.lastBuildBars = BUILD_LENGTHS.reduce((a, b) => (Math.abs(b - bars) < Math.abs(a - bars) ? b : a));
     }
     this.enter('drop', time);
+    this.st.sectionStart = time; // also for a drop inside a drop (enter() keeps an unchanged section)
     this.st.dropTime = time;
     this.st.downbeatIndex = index;
     this.st.dropVia = via;
+    const unit = (x: number, [a, b]: number[]) => Math.min(1, Math.max(0, (x - a) / (b - a)));
+    this.st.dropConfidence = DROP_CONF_STRENGTH * unit(strength, CONF_STRENGTH_RANGE) + (1 - DROP_CONF_STRENGTH) * unit(tilt, CONF_TILT_RANGE);
+    if (guarded) this.st.dropConfidence = Math.min(this.st.dropConfidence, GUARDED_CONFIDENCE);
+    return true;
   }
 }

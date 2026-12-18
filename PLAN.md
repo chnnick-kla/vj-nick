@@ -11,7 +11,7 @@ The goal is EDM-style visuals (strobes, moving shapes, colors) that follow the b
 
 **Decisions made:** web app (WebGL + Web Audio), and audio comes in from a mic or line-in (mixer booth/record out into an audio interface). rekordbox sync comes later as an optional add-on.
 
-Status: Phases 1-3 done (Phase 3 built 2026-11-18, not yet reviewed by a fresh agent). Real-track findings (2026-11-19, `test-tracks/same-la.wav`, 135 BPM):
+Project lives in `/Users/nick.chen/Klaviyo/SideProject`. Status: Phases 1-3 done (Phase 3 built 2026-11-18, not yet reviewed by a fresh agent). Real-track findings (2026-11-19, `test-tracks/same-la.wav`, 135 BPM):
 - The clean file finds the main build and drop (drop at 78.45 s matches the user's mark).
 - The first half of the 16-bar build reads as breakdown.
 - There is probably a false "drop" at 23 s.
@@ -402,32 +402,62 @@ ranked list. **Done** marks what the `entrance` branch already holds.
    On SSME, `beatConfidence` median in drops is 0.25. Gate coasting on a phase-independent kick signal. (M)
 2. **Done (see Stage fixes).** **Blur fires the drop on a held MIDI pad** (`main.ts` `onBlur` → `midi.release()`). Web MIDI keeps
    arriving without focus, so release only keyboard holds on blur; keep release-on-unplug. (S)
-3. **Shift is lost through MIDI bindings** (`midi/map.ts` `KeyBinding`). (S)
-4. **A rejected drop collapses the build to calm** (`sections.ts` 244/271/388); **a second drop keeps the
+3. **Done (see Manual VJ features).** **Shift is lost through MIDI bindings** (`midi/map.ts` `KeyBinding`). (S)
+4. **Done (see Auto-mode quality results).** **A rejected drop collapses the build to calm** (`sections.ts` 244/271/388); **a second drop keeps the
    first drop's `sectionStart`** (`sections.ts:370`). (S each)
-5. **WebGL context loss** has no handler: the output stays black. Restore, rebuild, and fall back to a
-   built-in scene if a custom shader caused it. (M)
-6. **Audio and device loss is silent:** add `ctx.onstatechange`, `track.onended`, `devicechange`,
-   `onprocessorerror`, and camera `track.onended`, each with a visible status. (M)
-7. **Scene switches recompile shaders** (`renderer.ts` `show()` disposes): cache scenes or `compileAsync`. (M)
-8. Stray **Tab** (next to Q) leaves manual and resets the clock; stray **R** starts a recording. Consider
+5. **Done.** **WebGL context loss** has no handler: the output stays black. Restore, rebuild, and fall back to a
+   built-in scene if a custom shader caused it. (M) Status while lost; scenes rebuilt on restore; a custom
+   shader showing at two losses in 60 s (or not compiling after) gives way to shapes (`reliability.spec.ts`).
+6. **Done.** **Audio and device loss is silent:** add `ctx.onstatechange`, `track.onended`, `devicechange`,
+   `onprocessorerror`, and camera `track.onended`, each with a visible status. (M) One message per state in
+   the `#error` line (`ui/status.ts`); auto-resume, re-open the input / camera when it is back, rebuild the analyzer.
+7. **Done.** **Scene switches recompile shaders** (`renderer.ts` `show()` disposes): cache scenes or `compileAsync`. (M)
+   The last 4 built scenes stay alive; switching back reuses their programs (e2e checks `info.programs`).
+8. **Done (see Manual VJ features).** Stray **Tab** (next to Q) leaves manual and resets the clock; stray **R** starts a recording. Consider
    Shift+Tab or a double press, and moving Record off the left hand. (S)
 
 ### Auto-mode quality (eval first)
-- Add augmentations to `eval-ssme.ts` (gain dip, quiet, DC, noise, 150 Hz high-pass, splice) and beat-quality
+- **Done.** Add augmentations to `eval-ssme.ts` (gain dip, quiet, DC, noise, 150 Hz high-pass, splice) and beat-quality
   metrics in drops, before tuning anything below.
-- `dropConfidence` tiers: high = cut + flash (+ strobe gate), mid = cut only, low = palette + swell only.
-- Warm-up and new-track guard (no drops in the first 16 bars or 8 bars after a tempo jump or level gap).
-- A gain change is not a drop: require a spectral-tilt jump, and tell the worklet about Gain changes.
-- Faster re-lock after a track change (short ACF when unsure but a kick is present).
-- Input health line in the HUD (too quiet, clipping, no bass); a DC blocker before the FFT.
-- An auto status line (LISTENING / LOCKED / UNSURE / LOW INPUT), and Space taps in auto as a tempo hint.
+- **Done.** `dropConfidence` tiers: high = cut + flash (+ strobe gate), mid = cut only, low = palette + swell only.
+- **Done (as a cap, not a block).** Warm-up and new-track guard (16 bars after sound starts, 8 bars after a tempo jump or level gap).
+- **Done.** A gain change is not a drop: require a spectral-tilt jump, and tell the worklet about Gain changes.
+- **Tried and dropped.** Faster re-lock after a track change (short ACF when unsure but a kick is present).
+- **Done.** Input health line in the HUD (too quiet, clipping, no bass); a DC blocker before the FFT.
+- **Done:** the auto status line (LISTENING / LOCKED / UNSURE / LOW INPUT). **Open:** Space taps in auto as a
+  tempo hint (key-handling lane).
 
 ### Manual VJ features
-- MIDI clock in (0xF8/FA/FC, 24 PPQN fit), pad LEDs (MIDI out), a cue bank (Shift+1–9 recall, ` then a
-  digit to save), momentary FX (Z freeze, G glitch, V trails, A invert), P palette lock, Esc panic,
-  HUD phrase counter and BLACKOUT flag, config export/import (MIDI, cues, shaders), optional beat-quantized
-  switching (off by default).
+Built 2026-12-18 (Done unless marked open). Keymap changes: Tab -> **Shift+Tab**, R -> **Shift+R**, new **N** whiteout,
+**P**, **Z G V I** (held), **Esc**, **`** + digit, **Shift+digit**.
+- **Done: whiteout (N, user request).** The whole screen white, like B makes it black. Toolbar button
+  (`#whiteout-btn`, aria-pressed), HUD flag, MIDI-learnable like any key. B and N turn each other off. Solid white
+  at the Master level wins over the scene, the strobe and the drop flash (blackout still lets the strobe through).
+  W was taken (tunnel), so N: next to B.
+- **Done: instant blackout and whiteout (user request).** No fade (`BLACKOUT_TAU` removed): both cut on the next
+  frame, both ways. Trails keep nothing across a cut (dimRatio for black; the frame after a whiteout has no trail).
+  The limiter still low-passes the final output, and now also hears each toggle (`FlashLimiter.cut`): 6 cuts in a
+  second hold the damping on. Without that, the low-passed output looked calm, damping let go and the full flicker
+  came back every second (seen in e2e at ~15 fps). e2e: `vj.spec.ts` (next-frame cut from `renderer.output`,
+  measured luminance, rapid toggling damped to <= 3 flashes and < 10% per-frame change).
+- **Done: cue bank.** ` then 1-9 saves mode + look, palette and the whole mix; Shift+1-9 recalls (manual mode; matched
+  by `e.code`, as Shift+1 reads "!"). `drop.cues.v1` in localStorage; a cue whose custom shader is gone keeps the
+  current look. `src/manual/cues.ts`, unit `cues.test.ts`, e2e (save, recall, reload).
+- **Done: momentary FX** while held: Z freeze (the scene target keeps its last frame), G glitch (shifted slices and
+  RGB split in the composite), V trails (at least 90%), I invert (the scene, before the overlay). A was planned for
+  invert, but A is Auto scenes in auto mode, so I. Released on keyup, and on blur only when the keyboard held them.
+- **Done: Esc panic.** Blackout, whiteout, FX, palette lock, a held build (no drop) and strobe off, cue save disarmed,
+  mix to defaults. Look, tempo and mode stay. In full screen, Keyboard Lock gives Esc to the page (hold Esc to leave).
+- **Done: P palette lock** (`Director.paletteLocked`), HUD BLACKOUT / WHITEOUT flag, held FX, PALETTE LOCK, cue notes,
+  and a phrase counter (PHRASE n · BAR b/8, from the last drop's downbeat; manual: from the tapped "1").
+- **Done: stage bug 3.** `KeyBinding.shift`: learned with the key (modifiers alone are not learned), saved, replayed
+  as `shiftKey`, listed as Shift+Tab. Old Tab pads now need relearning as Shift+Tab.
+- **Done: stage bug 8.** Shift+Tab for auto/manual (a plain Tab does nothing); Shift+R records.
+- **Done: MIDI clock in** (`src/midi/clock.ts`): 0xF8 ticks fit by least squares over 4 beats; after 0xFA the first
+  tick is the "1", after 0xFC or without a Start only the BPM follows and the taps keep the phase. [ ] add a latency
+  offset. Manual only (live has no clock; auto has the tracker). HUD: MIDI CLOCK. Unit + e2e (fake controller).
+- Open: pad LEDs (MIDI out; needs per-controller note/colour maps), config export/import (MIDI, cues, shaders),
+  optional beat-quantized switching (off by default).
 
 ### Shipping
 - `base` in `vite.config.ts`; a headers file (CSP, Permissions-Policy, immutable assets); gate `window.__drop`
@@ -451,3 +481,54 @@ ranked list. **Done** marks what the `entrance` branch already holds.
     comb margin alone while coasting (off-beat hats then took over the synthetic breakdowns).
   - Still open: beatConfidence reads ~0.2 on the right phase under loud off-beat hats and a rolling bass
     (`tests/unit/beat-rephase.test.ts`). It is the flash/strobe gate, so changing it is a separate decision.
+
+## Auto-mode quality results (2026-12-18)
+
+Eval: `npm run eval -- --split dev --aug all` (and `--split test`). SSME, ±3 s. "Cut" counts only drops at
+`dropConfidence` ≥ 0.4, which are the ones that cut the scene. Augmentations: `dip` (−12 dB for 6 s away from
+drops), `quiet` (×0.01), `dc` (+0.05), `noise` (20 dB under), `hp150` (150 Hz high-pass), `splice` (half a
+track, then the next one).
+
+- **Stage bug 4.** A rejected drop now holds the build label for 2 bars and starts a fresh kickless run if the
+  kick leaves again. The build turns to calm only if the kick stays. A drop always sets `sectionStart`, so a
+  second drop runs its full length. Unit-tested in `tests/unit/sections-stage.test.ts`. Hits: dev 90 → 91,
+  test 83 → 82 (neutral).
+- **DC blocker** (5 Hz one-pole before the FFT). `dc` recall: dev 26.4% → 42.0%, test 23.8% → 37.2%. Clean: dev
+  92 → 90 hits, test 84 → 83.
+- **Spectral tilt** ((low/upper) fast over slow). Gate 1.2, and tilt is 70% of `dropConfidence`. Test hits 82 → 83,
+  dev `dip` false drops at the return 46 → 38. Gates 1.5 and 2.0 cut more dip falses (2.0: test 40 → 12) but
+  cost test hits (79, 77), so they were dropped.
+- **`dropConfidence` tiers** (0.4 / 0.7). Precision by tier, low / mid / high: dev 8 / 17 / 34%, test 9 / 23 / 43%.
+  Strobes now need a high-tier drop and the unchanged beat gate. False drops that strobe (test clean): 46 → 13.
+- **Warm-up and new-track guard** as a cap at the low tier (palette only). Recall unchanged. Cut false drops per
+  track: dev 1.13 → 0.98, test 0.90 → 0.73. Early cut false drops: dev 21 → 1, test 15 → 0. Splice cut false
+  drops after the cut: dev 55 → 32, test 39 → 26.
+- **Gain message.** The worklet rescales all level state when Gain changes, so a Gain move is not a drop (unit test).
+- **Input health and status** (`src/audio/health.ts`): LISTENING / LOCKED / UNSURE / LOW INPUT, plus CLIPPING and
+  NO BASS, in the auto HUD only.
+
+| Shipped config, ±3 s | Baseline dev | Final dev | Baseline test | Final test |
+|---|---|---|---|---|
+| clean recall (hits) | 43.4% (92) | 42.9% (91) | 37.7% (84) | 36.8% (82) |
+| clean precision | 20.1% | 19.3% | 21.9% | 20.9% |
+| clean false / track (that cut) | 1.76 (all cut) | 1.84 (0.98) | 1.54 (all cut) | 1.59 (0.73) |
+| early false drops (that cut) | 35 | 36 (1) | 22 | 25 (0) |
+| dip false at the return (that cut) | 43 | 38 (14) | 35 | 30 (7) |
+| dc recall | 26.4% | 42.5% | 23.8% | 36.8% |
+| hp150 recall | | 42.9% | 31.4% | 32.7% |
+| splice false after the cut (that cut) | 79 | 81 (32) | 65 | 66 (26) |
+| splice beat relock (median) | 18.8 s | 18.8 s | 24.7 s | 22.0 s |
+
+Tried and dropped:
+- A hard warm-up / new-track block: test hits 89 → 79. The cap at the low tier keeps the hits.
+- Tilt gates 1.5 and 2.0 (see above).
+- Holding a rejected build and resuming the old kickless run: test +5 hits but +0.2 false drops per track.
+- Faster re-lock (a 4 s ACF when beatConfidence < 0.3 for 2 s with a kick; 2 updates; 1 phase check). Tempo
+  relock dev 5.7 → 4.7 s, test 4.9 → 4.1 s, but tracks that never relock went 21 → 23 and test hits 77 → 75.
+- Starting the DC blocker at the first sample (broke the white-noise unit test).
+
+Still open:
+- `beatConfidence` depends on level: `quiet` and `hp150` read higher (0.54, 0.58 against 0.43). The flux log
+  compression is the probable cause. It is the strobe gate, so a change needs its own decision.
+- Beat relock after a track change is still about 19–22 s.
+- Space taps in auto as a tempo hint (needs key handling).
