@@ -304,7 +304,17 @@ export class MidiMap {
     return { ...b.key, type: m.on ? 'keydown' : 'keyup' };
   }
 
-  /** Release every held control (window blur, device unplugged): their keyups. */
+  /** Key codes a held control is holding down right now (the learning press excluded). */
+  heldCodes(): Set<string> {
+    const out = new Set<string>();
+    for (const id of this.down) {
+      const b = this.bindings.get(id);
+      if (b?.key && !this.swallow.has(id)) out.add(b.key.code);
+    }
+    return out;
+  }
+
+  /** Release every held control (device unplugged): their keyups. */
   releaseAll(): KeyAction[] {
     const out: KeyAction[] = [];
     for (const id of this.down) {

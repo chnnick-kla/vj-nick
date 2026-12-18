@@ -15,7 +15,8 @@ const key = (page: Page, type: string, code: string, k: string) =>
 
 test.beforeEach(async ({ page }) => {
   await page.goto('/?live=1');
-  await page.getByRole('button', { name: 'Visuals only' }).click();
+  await page.locator('#start-btn').click(); // default: Manual, no sound
+  await expect(page.locator('#start')).toBeHidden();
   await page.waitForTimeout(300);
 });
 
@@ -77,7 +78,8 @@ test('uncapped (default): every S press flashes, even 10 a second', async ({ pag
 
 test('S is one flash right away; with ?safe=1 mashing it stays within 3 flashes/s', async ({ page }) => {
   await page.goto('/?live=1&safe=1');
-  await page.getByRole('button', { name: 'Visuals only' }).click();
+  await page.locator('#start-btn').click(); // default: Manual, no sound
+  await expect(page.locator('#start')).toBeHidden();
   await page.waitForTimeout(300);
   const one = await page.evaluate(async () => {
     const d = (window as any).__drop;
@@ -174,4 +176,48 @@ test('strobe works on a blacked-out screen (B, then S)', async ({ page }) => {
   expect(r.flash).toBe(1); // the flash at full strength through the blackout
   expect(r.sceneDuringFlash).toBeLessThan(0.01); // the scene stays black under it
   expect(r.after).toBeLessThan(0.01); // and it's black again after
+});
+
+/** Shapes' ring-0 rotation and the mix's spin target, a few frames apart. */
+const rotation = (page: Page) =>
+  page.evaluate(() => (window as any).__drop.renderer.active.scene.children[0].material.uniforms.uRot.value[0] as number);
+
+test('at rest the shapes hold still; , and . spin them either way and back to still', async ({ page }) => {
+  await page.waitForTimeout(800); // the flow has faded out
+  const a = await rotation(page);
+  await page.waitForTimeout(1000);
+  expect(Math.abs((await rotation(page)) - a)).toBeLessThan(1e-4);
+
+  await key(page, 'keydown', 'Period', '.');
+  await key(page, 'keydown', 'Period', '.');
+  await expect(page.locator('#hud')).toContainText('Spin +4 rpm');
+  const b = await rotation(page);
+  await page.waitForTimeout(1000);
+  const turned = (await rotation(page)) - b; // 4 rpm = 0.42 rad/s
+  expect(turned).toBeGreaterThan(0.3);
+
+  for (let i = 0; i < 4; i++) await key(page, 'keydown', 'Comma', ',');
+  await expect(page.locator('#hud')).toContainText('Spin −4 rpm');
+  const c = await rotation(page);
+  await page.waitForTimeout(1000);
+  expect((await rotation(page)) - c).toBeLessThan(-0.3);
+
+  await key(page, 'keydown', 'Period', '.');
+  await key(page, 'keydown', 'Period', '.');
+  await page.waitForTimeout(300);
+  const d = await rotation(page);
+  await page.waitForTimeout(1000);
+  expect(Math.abs((await rotation(page)) - d)).toBeLessThan(1e-4);
+  await expect(page.locator('#hud')).not.toContainText('Spin');
+});
+
+test('a held build brings the motion back; it settles still again after', async ({ page }) => {
+  await page.waitForTimeout(800);
+  await key(page, 'keydown', 'Space', ' ');
+  await page.waitForTimeout(400);
+  const a = await rotation(page);
+  await page.waitForTimeout(600);
+  expect(Math.abs((await rotation(page)) - a)).toBeGreaterThan(0.05); // building: drift is back
+  await key(page, 'keyup', 'Space', ' ');
+  expect((await st(page)).section).toBe('drop');
 });

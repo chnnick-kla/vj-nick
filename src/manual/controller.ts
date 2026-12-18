@@ -4,6 +4,7 @@ import { cameraSource } from '../visuals/camera/source.ts';
 import type { Renderer } from '../visuals/renderer.ts';
 import { Deck, MODE_KEYS, type Mode } from './deck.ts';
 import { Performer } from './performer.ts';
+import { paramDef, toNorm } from '../params.ts';
 
 /** Built-in scene names per mode (custom = every scene after the built-ins). */
 const MODE_SCENE: Record<Exclude<Mode, 'custom'>, string> = { shapes: 'shapes', tunnel: 'tunnel', camera: 'camera' };
@@ -11,6 +12,8 @@ const MODE_SCENE: Record<Exclude<Mode, 'custom'>, string> = { shapes: 'shapes', 
 const NUDGE_PHASE = 0.01;
 /** BPM nudge per - = press (Shift: x10). */
 const NUDGE_BPM = 0.1;
+/** , and . change the mix's Spin by this many rpm (Shift: 5×). */
+const SPIN_STEP = 2;
 
 /**
  * Manual VJ mode glue (PLAN.md Phase 7): keyboard -> performer clock + deck -> renderer and musicState.
@@ -23,6 +26,7 @@ const NUDGE_BPM = 0.1;
  *   [ ]          nudge the beat -/+10 ms (Shift: 50 ms)    - =   BPM -/+0.1 (Shift: 1)
  *   0            whole-number BPM on/off                    Backspace  forget the tempo
  *   L            live mode on/off: no beat clock, every Space press is one hit and every S press one flash
+ *   , .          spin slower / faster (the mix's Spin, 2 rpm a press; Shift x5)
  */
 export class ManualController {
   readonly performer = new Performer();
@@ -78,6 +82,16 @@ export class ManualController {
     this.performer.synthLevels = !audioRunning;
     this.performer.update(t);
     this.performer.write(state, t);
+    // Live, between presses with no build or drop: hold still (the song alone doesn't move the visuals).
+    this.renderer.restStill = this.performer.live && state.section === 'calm';
+  }
+
+  /** Spin (rpm) by `delta`, on the step grid, through the mix (so a MIDI knob picks up from here). */
+  stepSpin(delta: number) {
+    const p = this.renderer.params;
+    const def = paramDef('spin');
+    const v = Math.max(def.min, Math.min(def.max, Math.round((p.targetValue('spin') + delta) / SPIN_STEP) * SPIN_STEP));
+    p.setNorm('spin', toNorm(def, v), 'ui');
   }
 
   /** Custom shaders were added or removed. */
@@ -93,6 +107,11 @@ export class ManualController {
     const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
     if (e.code === 'Space') {
       if (!e.repeat) this.performer.spaceDown(t);
+      return true;
+    }
+    // , and . : spin slower / faster (hold to keep turning it; Shift = bigger steps). Through 0 it reverses.
+    if (e.code === 'Comma' || e.code === 'Period') {
+      this.stepSpin((e.code === 'Comma' ? -1 : 1) * SPIN_STEP * (e.shiftKey ? 5 : 1));
       return true;
     }
     if (e.repeat) return k in MODE_KEYS || k === 's' || /^[0-9]$/.test(k);
@@ -157,8 +176,16 @@ export class ManualController {
 
   /** Window blur / hidden tab: keyups may never arrive, so release everything held. */
   releaseAll() {
-    this.performer.cancel(performance.now() / 1000);
-    this.renderer.strobe.untrigger();
+    this.releaseHeld({ space: true, strobe: true });
+  }
+
+  /**
+   * Release only what lost its keyup: a held Space cancels its build (no drop), a held S ends the burst.
+   * A MIDI pad still holding the same key keeps it (Web MIDI keeps arriving without focus).
+   */
+  releaseHeld(which: { space: boolean; strobe: boolean }) {
+    if (which.space) this.performer.cancel(performance.now() / 1000);
+    if (which.strobe) this.renderer.strobe.untrigger();
   }
 
   /** "SHAPES 3" etc., for the HUD. */

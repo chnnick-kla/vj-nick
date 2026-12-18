@@ -17,6 +17,7 @@ import { trackPointer } from './ui/pointer.ts';
 import { Renderer } from './visuals/renderer.ts';
 import { fillSoundTexture } from './visuals/custom/shadertoy.ts';
 import { SCENES } from './visuals/scenes/index.ts';
+import { StartScreen, checkSupport, type StartChoice } from './ui/startScreen.ts';
 import './style.css';
 
 // Dev URL params: ?demo=128 runs a fake beat clock instead of audio (&build=0.8 fakes a buildup,
@@ -31,8 +32,7 @@ const demoBuild = Number(params.get('build')) || 0;
 const demoStory = params.get('story') === '1';
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
-const startScreen = $('#start');
-const startBtn = $<HTMLButtonElement>('#start-btn');
+const support = checkSupport();
 const sourceSel = $<HTMLSelectElement>('#source');
 const fileInput = $<HTMLInputElement>('#file');
 const fileBtn = $<HTMLButtonElement>('#file-btn');
@@ -54,6 +54,11 @@ input.onSourceChange = () => {
   debug.reset();
 };
 
+if (!support.webgl2) {
+  // The start screen explains it; nothing below can run without WebGL 2.
+  new StartScreen({ urlMode: null, urlSafe: false, support, onStart: async () => {} });
+  throw new Error('Drop needs WebGL 2');
+}
 const renderer = new Renderer($('#app'), [...SCENES]);
 const mouse = trackPointer(renderer.canvas);
 const customPanel = new CustomPanel(renderer, {
@@ -100,6 +105,7 @@ function syncMode() {
   modeBtn.textContent = !on ? 'Auto' : manual.performer.live ? 'Live' : 'Manual';
   modeBtn.setAttribute('aria-pressed', String(on));
   autoBtn.disabled = on;
+  document.body.classList.toggle('manual', on);
   setStrobe(autoStrobe);
   syncAuto();
 }
@@ -116,6 +122,7 @@ renderer.strobe.capped = params.get('safe') === '1';
 setManual(!startAuto);
 if (startLive && manual.enabled) manual.setLive(true);
 syncMode();
+syncStrobeTitle();
 strobeBtn.onclick = () => {
   if (!manual.enabled) setStrobe(!autoStrobe);
   else if (manual.performer.live) renderer.strobe.flash();
@@ -211,41 +218,91 @@ async function useMic(deviceId?: string) {
 }
 
 let running = false;
+/** The start screen's animated background (before the show starts). */
+let previewing = false;
+const PREVIEW_BPM = 122;
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 /** Hide the start screen and start drawing (once). */
 function showApp() {
-  startScreen.hidden = true;
+  startScreen?.hide();
   $('#controls').hidden = false;
   if (running) return;
   running = true;
+  previewing = false;
   // The performer has the HUD; the analysis overlay is for auto mode and debugging (D shows it).
   debug.el.hidden = manual.enabled;
   $('#app').append(debug.el, hud.el);
+  void keepAwake();
   schedule();
 }
+
+/** Keep the screen (and the projector) awake through quiet stretches; the lock drops when hidden. */
+let wakeLock: { released: boolean } | null = null;
+async function keepAwake() {
+  const wl = (navigator as Navigator & { wakeLock?: { request(t: 'screen'): Promise<{ released: boolean }> } }).wakeLock;
+  if (!wl || (wakeLock && !wakeLock.released)) return;
+  try {
+    wakeLock = await wl.request('screen');
+  } catch {
+    /* denied (e.g. battery saver): nothing to do */
+  }
+}
+document.addEventListener('visibilitychange', () => {
+  if (running && !document.hidden) void keepAwake();
+});
+// Cmd+R / Cmd+W mid-set would end the show and close the output window: ask first. (Not under automation.)
+window.addEventListener('beforeunload', (e) => {
+  if (running && !navigator.webdriver) e.preventDefault();
+});
 let audioStarted = false;
+let audioInit: Promise<void> | null = null;
+/** Build the audio graph once (a failed attempt may be retried). */
+function initAudio() {
+  audioInit ??= input.init().catch((e) => {
+    audioInit = null;
+    throw e;
+  });
+  return audioInit;
+}
 async function startAudio() {
-  await input.init();
+  await initAudio();
   audioStarted = true;
+  $('#controls').classList.add('has-audio');
   audioBtn.hidden = true;
   showApp();
   await useMic();
 }
 const audioBtn = $<HTMLButtonElement>('#audio-btn');
-startBtn.onclick = async () => {
-  startBtn.disabled = true;
-  try {
-    await startAudio();
-  } catch (e) {
-    errorEl.textContent = `Could not start audio: ${(e as Error).message}`;
-    startBtn.disabled = false;
+
+/** The start screen's choice: sound first (so a blocked mic keeps the start screen up), then the mode. */
+async function start(c: StartChoice) {
+  if (c.sound !== 'none') {
+    await initAudio();
+    if (c.sound === 'mic') await input.useMic();
+    else await input.useFile(c.file!);
+    audioStarted = true;
+    $('#controls').classList.add('has-audio');
+    debug.source = input.sourceLabel;
+    void refreshDevices();
   }
-};
-// Visuals only: the manual VJ needs no audio (taps set the tempo). Audio can be added later.
-$<HTMLButtonElement>('#visuals-btn').onclick = () => {
-  if (!manual.enabled) setManual(true);
-  audioBtn.hidden = false;
+  audioBtn.hidden = audioStarted;
+  renderer.strobe.capped = c.capped;
+  syncStrobeTitle();
+  if (c.mode === 'auto') setManual(false);
+  else {
+    setManual(true);
+    manual.setLive(c.mode === 'live');
+    syncMode();
+  }
+  // The preview ran on a demo clock at low level: the show starts clean.
+  renderer.params.resetAll();
+  resetMusicState();
+  (document.activeElement as HTMLElement | null)?.blur();
   showApp();
-};
+}
+function syncStrobeTitle() {
+  strobeBtn.title = renderer.strobe.capped ? 'Strobe (S). Flash limit on: at most 3 flashes/s' : 'Strobe (S). No flash limit';
+}
 audioBtn.onclick = () => {
   startAudio().catch((e) => (errorEl.textContent = `Could not start audio: ${(e as Error).message}`));
 };
@@ -291,7 +348,17 @@ function eventTime(e: Event) {
   const origin = view && view !== window ? view.performance.timeOrigin : performance.timeOrigin;
   return (e.timeStamp + origin - performance.timeOrigin) / 1000;
 }
+/**
+ * Keys the keyboard is holding down (not MIDI). Focus loss eats their keyups, so blur releases these and
+ * only these: Web MIDI keeps arriving without focus, so a held pad must not be released (that would fire
+ * its drop early, and the pad's real release would then do nothing).
+ */
+const keyboardHeld = new Set<string>();
+const isMidi = (e: KeyboardEvent) => !!(e as { fromMidi?: boolean }).fromMidi;
 function onKeyDown(e: KeyboardEvent) {
+  if (!isMidi(e)) keyboardHeld.add(e.code);
+  // The start screen is a normal form (Tab, arrows, Enter); performer keys start with the show.
+  if (!running) return;
   if (typing(e)) return;
   // MIDI learn, step 1: this key is the one to bind (the app doesn't act on it). Esc cancels.
   // Learning a fader for a parameter: keys keep playing; Esc cancels.
@@ -350,6 +417,7 @@ function onKeyDown(e: KeyboardEvent) {
   syncAuto();
 }
 function onKeyUp(e: KeyboardEvent) {
+  if (!isMidi(e)) keyboardHeld.delete(e.code);
   if (manual.enabled && manual.keyUp(e, eventTime(e))) e.preventDefault();
 }
 /**
@@ -361,18 +429,22 @@ function onBlur(e: Event) {
   const from = (e.target as Window | null) ?? window;
   setTimeout(() => {
     const other = from === window ? (output.isOpen ? output.win!.document : null) : document;
-    if (!other?.hasFocus()) {
-      midi.release();
-      manual.releaseAll();
-    }
+    if (!other?.hasFocus()) releaseKeyboard();
   }, 0);
+}
+/** Release what the keyboard held, unless a MIDI pad still holds the same key. */
+function releaseKeyboard() {
+  const pads = midi.map.heldCodes();
+  const lost = (code: string) => keyboardHeld.has(code) && !pads.has(code);
+  manual.releaseHeld({ space: lost('Space'), strobe: lost('KeyS') });
+  keyboardHeld.clear();
 }
 window.addEventListener('keydown', onKeyDown);
 window.addEventListener('keyup', onKeyUp);
 window.addEventListener('blur', onBlur);
 document.addEventListener('visibilitychange', () => {
   // This window hidden while the pop-out shows the output (e.g. the laptop lid view) is fine.
-  if (document.hidden && !output.isOpen) manual.releaseAll();
+  if (document.hidden && !output.isOpen) releaseKeyboard();
 });
 $('#fullscreen-btn').onclick = toggleFullscreen;
 
@@ -433,7 +505,7 @@ window.addEventListener('pagehide', () => output.win?.close());
  */
 let loopToken = 0;
 function schedule() {
-  if (!running) return;
+  if (!running && !previewing) return;
   const token = ++loopToken;
   const host = output.isOpen ? output.win! : window;
   host.requestAnimationFrame(() => {
@@ -441,7 +513,7 @@ function schedule() {
   });
 }
 setInterval(() => {
-  if (!running || performance.now() - lastFrame < 500) return;
+  if ((!running && !previewing) || performance.now() - lastFrame < 500) return;
   if (output.win && output.win.closed) output.restore();
   schedule();
 }, 250);
@@ -451,6 +523,14 @@ function loop(now: number) {
   const dt = now - lastFrame;
   lastFrame = now;
   debug.fps += 0.05 * (1000 / Math.max(1, dt) - debug.fps);
+  if (!running) {
+    // Behind the start screen: a gentle demo of the real renderer (no strobe, no drops).
+    runDemoClock(PREVIEW_BPM, now / 1000);
+    renderer.render(musicState, dt / 1000);
+    if (reducedMotion.matches) previewing = false; // one still frame
+    else schedule();
+    return;
+  }
   const audioRunning = audioStarted && input.sourceLabel !== '';
   if (demoBpm) runDemoClock(demoBpm, now / 1000, demoBuild, demoStory);
   else if (manual.enabled) {
@@ -481,7 +561,20 @@ function loop(now: number) {
 }
 
 // Last: the loop's state above must exist before the first frame is scheduled.
+let startScreen: StartScreen | null = null;
 if (demoBpm) {
   debug.source = `demo clock ${demoBpm} BPM`;
   showApp();
+} else {
+  startScreen = new StartScreen({
+    urlMode: startLive ? 'live' : startAuto ? 'auto' : null,
+    urlSafe: params.get('safe') === '1',
+    support,
+    onStart: start,
+  });
+  // The preview: master and pulse low, so the page reads first. Reduced motion: one still frame.
+  renderer.params.setNorm('master', 0.45, 'reset');
+  renderer.params.setNorm('pulse', 0.35, 'reset');
+  previewing = true;
+  schedule();
 }

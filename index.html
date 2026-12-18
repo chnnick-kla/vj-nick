@@ -3,20 +3,80 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Drop</title>
+    <title>Drop: live visuals for EDM</title>
+    <meta name="description" content="Play live visuals for EDM from your keyboard or MIDI controller, or let Drop follow the music. Runs in your browser; nothing is uploaded." />
+    <meta name="theme-color" content="#000000" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   </head>
   <body>
     <div id="app">
-      <div id="start">
-        <h1>DROP</h1>
-        <p>Play the visuals live: tap <kbd>Space</kbd> to the beat, hold it to build, let go to drop.<br />
-          <kbd>Q</kbd> shapes · <kbd>W</kbd> tunnel · <kbd>E</kbd> camera, then <kbd>1</kbd>–<kbd>9</kbd> for the look. <kbd>Tab</kbd> switches to auto.</p>
-        <div class="row">
-          <button id="start-btn">Start with audio</button>
-          <button id="visuals-btn" class="secondary">Visuals only</button>
-        </div>
-        <p class="small">Audio (mic, line-in or a file) adds motion in manual mode and drives everything in auto mode.</p>
-      </div>
+      <main id="start" aria-labelledby="start-title">
+        <form id="start-form" class="card" novalidate>
+          <header>
+            <h1 id="start-title">DROP</h1>
+            <p class="tagline">Live visuals for EDM, played from your keyboard or MIDI controller. Runs in your browser. Nothing is uploaded.</p>
+          </header>
+          <p id="welcome" class="welcome" hidden></p>
+          <div id="support" class="support" role="status" hidden></div>
+
+          <fieldset class="modes">
+            <legend>How do you want to play?</legend>
+            <label class="mode-card"><input type="radio" name="mode" value="manual" checked />
+              <span class="title">Manual <em class="badge">Start here</em></span>
+              <span class="desc">You tap the tempo. Hold Space to build, let go to drop on the beat.</span>
+              <span class="keys"><kbd>Space</kbd> <kbd>Q</kbd><kbd>W</kbd><kbd>E</kbd> <kbd>1</kbd>–<kbd>9</kbd></span></label>
+            <label class="mode-card"><input type="radio" name="mode" value="live" />
+              <span class="title">Live</span>
+              <span class="desc">No clock. Every Space press is one hit, every S one flash. Play to the music by hand.</span>
+              <span class="keys"><kbd>Space</kbd> hit · <kbd>S</kbd> flash</span></label>
+            <label class="mode-card"><input type="radio" name="mode" value="auto" />
+              <span class="title">Auto <em class="badge cool">Needs sound</em></span>
+              <span class="desc">Drop listens, finds the beat, the builds and the drops, and cuts the visuals for you.</span>
+              <span class="keys">Sit back · <kbd>Tab</kbd> takes over</span></label>
+            <p class="small">Switch any time: <kbd>Tab</kbd> for Auto and Manual, <kbd>L</kbd> for Live.</p>
+          </fieldset>
+
+          <fieldset class="sound">
+            <legend>Sound</legend>
+            <div class="segmented">
+              <label><input type="radio" name="sound" value="none" checked /><span>No sound</span></label>
+              <label><input type="radio" name="sound" value="mic" /><span>Microphone or line-in</span></label>
+              <label><input type="radio" name="sound" value="file" /><span>Audio file</span></label>
+            </div>
+            <p id="sound-help" class="small"></p>
+            <div id="start-file-row" class="row" hidden>
+              <button type="button" id="start-file-btn" class="ghost">Choose file…</button>
+              <span id="start-file-name" class="small"></span>
+              <input id="start-file" type="file" accept="audio/*" hidden />
+            </div>
+          </fieldset>
+
+          <section class="safety" aria-labelledby="safety-title">
+            <h2 id="safety-title">Flashing lights</h2>
+            <p>Drop can make rapid flashes. By default the strobe has no limit and can flash faster than 3 times a
+              second, which can trigger seizures in people with photosensitive epilepsy. If anyone watching may be
+              sensitive, turn on the flash limit.</p>
+            <label class="check"><input type="checkbox" id="safe-check" /> Limit flashing to 3 per second (WCAG 2.3.1)</label>
+            <p id="safe-note" class="small">You can also open the app with <code>?safe=1</code> to always turn the limit on.</p>
+          </section>
+
+          <div id="start-error" class="start-error" role="alert" hidden></div>
+          <div class="cta">
+            <button type="submit" id="start-btn">Start</button>
+            <span class="small">or press <kbd>Enter</kbd></span>
+          </div>
+
+          <details id="primer" class="primer" open>
+            <summary>First time? Three keys to know</summary>
+            <ol>
+              <li>Tap <kbd>Space</kbd> 4 times to the beat to set the tempo.</li>
+              <li>Hold <kbd>Space</kbd> to build. Let go to drop.</li>
+              <li><kbd>Q</kbd> shapes, <kbd>W</kbd> tunnel, <kbd>E</kbd> camera (asks for the webcam). Then <kbd>1</kbd>–<kbd>9</kbd> for the look. <kbd>/</kbd> shows every key.</li>
+            </ol>
+          </details>
+          <p class="foot small">Projector? Press <kbd>O</kbd> for an output window, then <kbd>F</kbd> for full screen. Best in Chrome or Edge.</p>
+        </form>
+      </main>
       <div id="controls" hidden>
         <button id="mode-btn" title="Manual VJ or automatic (Tab)">Manual</button>
         <button id="audio-btn" hidden title="Listen to a mic, line-in or file">Start audio</button>

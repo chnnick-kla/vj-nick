@@ -372,3 +372,82 @@ keys -> src/manual/performer.ts (tap tempo, hold/release state machine, mode + v
 - VJ workflow / tool research (2026-11-18): Synesthesia audio uniforms https://app.synesthesia.live/docs/ssf/audio_uniforms.html, ISF https://github.com/mrRay/ISF_Spec, Butterchurn https://github.com/jberg/butterchurn, Carabiner https://github.com/Deep-Symmetry/carabiner, WCAG 2.3.1 https://www.w3.org/WAI/WCAG22/Understanding/three-flashes-or-below-threshold.html
 - Build anatomy (2026-11-23): J. W. Smith, "The Functions of Continuous Processes in Contemporary Electronic Dance Music", MTO 27.2 https://mtosmt.org/ojs/index.php/mto/article/view/466/154 ; EDMProd build-ups https://www.edmprod.com/ultimate-guide-build-ups/ ; Attack Magazine snare rolls https://www.attackmagazine.com/technique/tutorials/10-snare-rolls-for-the-drop/ ; MusicRadar snare-roll build-up https://www.musicradar.com/how-to/how-to-create-the-ultimate-snare-roll-build-up ; MusicRadar drop recipes https://www.musicradar.com/how-to/8-classic-recipes-for-a-perfect-drop
 - Three.js audio-reactive particles: https://tympanus.net/codrops/2023/12/19/creating-audio-reactive-visuals-with-dynamic-particles-in-three-js/
+
+## Phase 9: Production readiness (review 2026-12-08, branch `entrance`)
+
+Four review agents (auto mode, manual VJ, design, production audit) read the code. This is their merged,
+ranked list. **Done** marks what the `entrance` branch already holds.
+
+### Done on `entrance`
+- **New entrance page** (`src/ui/startScreen.ts`). Mode cards (Manual / Live / Auto), a sound choice (none /
+  mic / file; a file never asks for the mic), an honest flash warning with a "limit to 3/s" checkbox, a
+  three-key primer, and a browser check (WebGL 2, AudioWorklet in a secure context, mic, MIDI, touch-only).
+  The app's own renderer plays behind it on a demo clock, at a low level, with no strobe; reduced motion
+  gets one still frame. The last setup is saved in `drop.start.v1`, so one Enter starts the show; URL params
+  override it for that visit and are not saved. A blocked or missing mic shows a plain message on the page,
+  and the page stays up.
+- **Start-screen keyboard bugs.** Before the show, Tab switched to Auto without a sign, and Enter or Space on a
+  focused button did nothing. Now the global key handler only runs once the show has started.
+- The toolbar uses the design tokens; Input and Gain show only once there is audio; Auto scenes shows only in
+  auto. The HUD says TAP SPACE instead of a made-up "128.0 BPM?". `:focus-visible` rings, a favicon, meta.
+- Screen Wake Lock while running; a leave-page prompt while running (skipped under automation).
+- **Live mode holds still at rest** (2026-12-15, the user: "when songs are just playing (no build up) I want it
+  to just statically display"). With no hold and no drop, the renderer eases the flow layer to 0 (`restStill`),
+  so the song alone doesn't move the visuals. **Spin** (mix row, keys , and .) gives a steady turn on demand.
+  Manual mode is unchanged: there the tapped beat steps the shapes. The tunnel keeps its slow base travel.
+
+### Stage-reliability bugs (do next, mostly S)
+1. **Done (see Stage fixes).** **Auto: the beat tracker's phase can stick wrong in drops** (`beat.ts:343` `kickless()`). Kick presence is
+   measured on the predicted grid, so a wrong phase reads as "no kick" and turns off the phase correction.
+   On SSME, `beatConfidence` median in drops is 0.25. Gate coasting on a phase-independent kick signal. (M)
+2. **Done (see Stage fixes).** **Blur fires the drop on a held MIDI pad** (`main.ts` `onBlur` → `midi.release()`). Web MIDI keeps
+   arriving without focus, so release only keyboard holds on blur; keep release-on-unplug. (S)
+3. **Shift is lost through MIDI bindings** (`midi/map.ts` `KeyBinding`). (S)
+4. **A rejected drop collapses the build to calm** (`sections.ts` 244/271/388); **a second drop keeps the
+   first drop's `sectionStart`** (`sections.ts:370`). (S each)
+5. **WebGL context loss** has no handler: the output stays black. Restore, rebuild, and fall back to a
+   built-in scene if a custom shader caused it. (M)
+6. **Audio and device loss is silent:** add `ctx.onstatechange`, `track.onended`, `devicechange`,
+   `onprocessorerror`, and camera `track.onended`, each with a visible status. (M)
+7. **Scene switches recompile shaders** (`renderer.ts` `show()` disposes): cache scenes or `compileAsync`. (M)
+8. Stray **Tab** (next to Q) leaves manual and resets the clock; stray **R** starts a recording. Consider
+   Shift+Tab or a double press, and moving Record off the left hand. (S)
+
+### Auto-mode quality (eval first)
+- Add augmentations to `eval-ssme.ts` (gain dip, quiet, DC, noise, 150 Hz high-pass, splice) and beat-quality
+  metrics in drops, before tuning anything below.
+- `dropConfidence` tiers: high = cut + flash (+ strobe gate), mid = cut only, low = palette + swell only.
+- Warm-up and new-track guard (no drops in the first 16 bars or 8 bars after a tempo jump or level gap).
+- A gain change is not a drop: require a spectral-tilt jump, and tell the worklet about Gain changes.
+- Faster re-lock after a track change (short ACF when unsure but a kick is present).
+- Input health line in the HUD (too quiet, clipping, no bass); a DC blocker before the FFT.
+- An auto status line (LISTENING / LOCKED / UNSURE / LOW INPUT), and Space taps in auto as a tempo hint.
+
+### Manual VJ features
+- MIDI clock in (0xF8/FA/FC, 24 PPQN fit), pad LEDs (MIDI out), a cue bank (Shift+1–9 recall, ` then a
+  digit to save), momentary FX (Z freeze, G glitch, V trails, A invert), P palette lock, Esc panic,
+  HUD phrase counter and BLACKOUT flag, config export/import (MIDI, cues, shaders), optional beat-quantized
+  switching (off by default).
+
+### Shipping
+- `base` in `vite.config.ts`; a headers file (CSP, Permissions-Policy, immutable assets); gate `window.__drop`
+  behind DEV or `?debug` (the e2e suite uses it); CI (typecheck, unit tests, build); an offline PWA with
+  prompt-to-update, never auto-reload; a render-scale setting for integrated GPUs and 4K projectors.
+- Deploy through a team-owned hosting account and token, not a personal one.
+
+## Stage fixes (2026-12-15, branch `stage-fixes`)
+
+- **Held MIDI pad on blur.** Blur and a hidden tab now release only what the keyboard held, unless a pad holds
+  the same key. Web MIDI keeps arriving without focus, so releasing pads fired the drop early.
+- **Beat tracker in drops** (`beat.ts` `kickless()`, `checkPhase()`). Three changes:
+  - A strong kick on our own beats (≥ 0.5 of the recent kick level) is not kickless, even when kickPresence is
+    low. A rolling 16th bass makes kickPresence read "no kick" on the right phase, and coasting then drifted.
+  - A phase jump never lands on a phase with less kick under it than ours (off-beat hats fooled the comb).
+  - While coasting, a jump is allowed if the kick clearly sits on the new phase (2x ours, ≥ 0.3 of the level).
+    kickPresence is measured on our predicted beat, so a wrong phase read as "no kick" and was kept.
+  - SSME, in drops 4–24 s after the label. Held-out test (60 tracks): median beatConfidence 0.31 → 0.43,
+    share ≥ 0.4 42% → 55%. Dev (30): 0.40 → 0.48, 50% → 63%. Drop recall (dev, ±3 s) 91 → 92 hits.
+  - Tried and dropped: a phase-independent kick comb as the gate (dev gain did not hold on test); a large
+    comb margin alone while coasting (off-beat hats then took over the synthetic breakdowns).
+  - Still open: beatConfidence reads ~0.2 on the right phase under loud off-beat hats and a rolling bass
+    (`tests/unit/beat-rephase.test.ts`). It is the flash/strobe gate, so changing it is a separate decision.

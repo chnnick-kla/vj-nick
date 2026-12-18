@@ -26,6 +26,8 @@ export interface VisualScene {
   colorStep?: number;
   /** 0..1 pre-drop break ("the inhale"): hold still, pull in. The renderer also dims the output. */
   inhale?: number;
+  /** Mix "Spin": a steady extra rotation in turns per second (signed; 0 = none). */
+  spin?: number;
   /** Current palette (sRGB 0..1), set by the renderer from the director. Step through neighbours per bar. */
   palette?: readonly Rgb[];
   /**

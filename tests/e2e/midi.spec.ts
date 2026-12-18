@@ -21,7 +21,8 @@ const st = (page: Page) =>
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(fakeMidi);
   await page.goto('/');
-  await page.getByRole('button', { name: 'Visuals only' }).click();
+  await page.locator('#start-btn').click(); // default: Manual, no sound
+  await expect(page.locator('#start')).toBeHidden();
 });
 
 async function learn(page: Page, code: string, key: string, note: number) {
@@ -81,9 +82,34 @@ test('unplugging mid-hold releases it (no stuck build); mappings survive a reloa
   await page.waitForTimeout(700);
   expect((await st(page)).section).toBe('drop'); // the release arrived: the build dropped
   await page.reload();
-  await page.getByRole('button', { name: 'Visuals only' }).click();
+  await page.locator('#start-btn').click(); // default: Manual, no sound
+  await expect(page.locator('#start')).toBeHidden();
   await page.getByRole('button', { name: 'MIDI', exact: true }).click();
   await expect(page.locator('#midi')).toContainText('Note 42 ch 1 → Space');
+});
+
+test('a window blur keeps a held pad (MIDI arrives without focus): its own release drops', async ({ page }) => {
+  await learn(page, 'Space', ' ', 43);
+  await send(page, [0x90, 43, 100]);
+  await page.waitForTimeout(500);
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await page.waitForTimeout(300);
+  expect((await st(page)).section).toBe('build'); // the blur did not drop it
+  await send(page, [0x80, 43, 0]);
+  await page.waitForTimeout(700);
+  expect((await st(page)).section).toBe('drop');
+});
+
+test('a window blur still cancels a keyboard-held Space while a pad holds another key', async ({ page }) => {
+  await learn(page, 'KeyS', 's', 44);
+  await send(page, [0x90, 44, 100]); // pad holds the strobe
+  await page.evaluate(() => window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', key: ' ', bubbles: true })));
+  await page.waitForTimeout(500);
+  expect((await st(page)).section).toBe('build');
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await page.waitForTimeout(300);
+  expect((await st(page)).section).toBe('calm'); // the keyboard's keyup was lost: cancelled, no drop
+  await send(page, [0x80, 44, 0]);
 });
 
 test('Esc cancels learn', async ({ page }) => {

@@ -300,7 +300,7 @@ export function createTunnelScene(): TunnelScene {
       // Peak-hold (instant attack, ~0.6 s release): pattern contrast must not pump with the surges.
       speedHold = speed > speedHold ? speed : speedHold + (speed - speedHold) * (1 - Math.exp(-dt / 0.6));
       uniforms.uSpeed.value = speedHold;
-      rot = (rot + dt * (0.01 + 0.06 * mid * flowAmt) * (1 + build) * (1 - inhale)) % 1;
+      rot = (rot + dt * (0.01 + 0.06 * mid * flowAmt) * (1 + build) * (1 - inhale) + dt * (self.spin ?? 0)) % 1;
 
       // Colour: step to the next palette colour on the director's colour cue and glide to it. Standalone
       // (no director), fall back to each new bar (every 7.5 s with no clock).

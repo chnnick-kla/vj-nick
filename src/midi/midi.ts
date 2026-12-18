@@ -93,7 +93,7 @@ export class MidiInput {
     this.onChange();
   }
 
-  /** Focus left the app (or a device went away): keyups for every held control. */
+  /** A device went away: keyups for every held control. */
   release(timeStamp = performance.now()) {
     for (const a of this.map.releaseAll()) this.onAction(a, timeStamp);
   }

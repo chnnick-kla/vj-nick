@@ -16,6 +16,17 @@ const TEMPO_JUMP_MARGIN = 1.15;
 /** Re-phase only if the comb's best phase beats the current phase's score by this factor. */
 const PHASE_JUMP_MARGIN = 1.3;
 /**
+ * While coasting (kickPresence low), a re-phase also needs the kick on the comb's phase: the 20-120 Hz flux
+ * on the proposed beats must beat that on our beats by COAST_KICK_RATIO, and reach COAST_KICK_LEVEL of the
+ * recent kick level. kickPresence is measured on our predicted beat, so a wrong phase reads as "no kick",
+ * and plain coasting would keep the wrong phase through a whole drop. In a breakdown the comb may prefer
+ * off-beat hats, but they have no kick under them.
+ */
+const COAST_KICK_RATIO = 2;
+const COAST_KICK_LEVEL = 0.3;
+/** A kick this strong (vs the recent kick level) on our own beats means we're not in a build. */
+const KICK_ON_BEATS_LEVEL = 0.5;
+/**
  * Kick presence: per beat, log2 of the 20-120 Hz flux on the beat vs the mean at the three 16th
  * positions before it, clipped to [0, 3] (a syncopated kick between beats shouldn't count against),
  * then an EMA over beats. Four-on-the-floor gives ~3, half-time/DnB ~0.75+ (one kick per bar on the
@@ -321,15 +332,19 @@ export class BeatTracker {
    *   drop gives a one-off wrong answer).
    */
   private checkPhase() {
-    if (this.kickless()) {
-      this.phaseDisagree = 0;
-      return;
-    }
+    const coasting = this.kickless();
     const period = 60 / this.bpm;
     const c = this.comb();
     const wrap = (x: number) => x - Math.round(x);
     const d = wrap((c.time - this.nextBeat) / period);
-    const clear = c.best > PHASE_JUMP_MARGIN * c.scoreAt(this.nextBeat);
+    let clear = c.best > PHASE_JUMP_MARGIN * c.scoreAt(this.nextBeat);
+    if (clear && this.kickLevel > 0) {
+      // Never jump off the kick onto off-beat hats; while coasting, the kick must clearly be at the new phase.
+      const proposed = this.kickOnBeats(c.time), ours = this.kickOnBeats(this.lastBeat);
+      clear = coasting
+        ? proposed > COAST_KICK_RATIO * ours && proposed > COAST_KICK_LEVEL * this.kickLevel
+        : proposed >= ours;
+    }
     if (Math.abs(d) <= 0.15 || !clear) {
       this.phaseDisagree = 0;
       return;
@@ -340,8 +355,24 @@ export class BeatTracker {
     if (this.phaseDisagree >= 2) this.acquirePhase(false);
   }
 
+  /** Mean of the raw kick flux near the beats ending at `beatTime`, over the phase window. */
+  private kickOnBeats(beatTime: number) {
+    const period = 60 / this.bpm;
+    const steps = Math.max(1, Math.floor(PHASE_WINDOW_SECONDS / period));
+    let sum = 0;
+    for (let k = 0; k < steps; k++) sum += this.maxNear(this.kickRaw, beatTime - k * period, KICK_WINDOW * period);
+    return sum / steps;
+  }
+
+  /**
+   * Builds and breakdowns: no kick, so coast (no PLL, no phase jumps, no tempo trim). kickPresence (on-beat
+   * vs the 16ths before) also reads low under a rolling 16th bass, so a strong kick on our beats (relative
+   * to the recent kick level) also counts as a kick: without that, a whole rolling-bass drop coasts and drifts.
+   */
   private kickless() {
-    return this.kickPresence < KICK_PRESENCE_MIN;
+    if (this.kickPresence >= KICK_PRESENCE_MIN) return false;
+    if (this.kickLevel <= 0) return true;
+    return this.kickOnBeats(this.lastBeat) < KICK_ON_BEATS_LEVEL * this.kickLevel;
   }
 
   /** Max of `ring` (env or kickRaw) within +-halfWidth seconds of time t (frames still in the ring). */

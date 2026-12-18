@@ -69,4 +69,12 @@ describe('hueMatrix', () => {
     expect(g).toBeCloseTo(1, 6);
     expect(b).toBeCloseTo(0, 6);
   });
+  it('spin is centre-zero: off by default, signed rpm either way', () => {
+    const d = paramDef('spin');
+    expect(toNorm(d, 0)).toBe(0.5);
+    expect(d.format(0.3)).toBe('off');
+    expect(d.format(4)).toBe('+4 rpm');
+    expect(d.format(-12)).toBe('−12 rpm');
+    expect(new Params().summary()).toBe('');
+  });
 });

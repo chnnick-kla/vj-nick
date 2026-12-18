@@ -4,7 +4,7 @@
  * Values are stored normalized (0..1, what a fader position is) and smoothed, so 7-bit MIDI steps and
  * mouse drags don't look steppy. Values are not saved: every load starts from the defaults.
  */
-export type ParamId = 'master' | 'hue' | 'speed' | 'pulse' | 'trails' | 'split' | 'zoom';
+export type ParamId = 'master' | 'hue' | 'speed' | 'pulse' | 'trails' | 'split' | 'zoom' | 'spin';
 
 export interface ParamDef {
   id: ParamId;
@@ -19,6 +19,7 @@ export interface ParamDef {
 }
 
 const pct = (v: number) => `${Math.round(v * 100)}%`;
+const formatSpin = (v: number) => (Math.round(v) === 0 ? 'off' : `${v > 0 ? '+' : '−'}${Math.abs(Math.round(v))} rpm`);
 
 export const PARAMS: readonly ParamDef[] = [
   { id: 'master', label: 'Master', min: 0, max: 1, def: 1, curve: 'linear', format: pct },
@@ -28,6 +29,8 @@ export const PARAMS: readonly ParamDef[] = [
   { id: 'trails', label: 'Trails', min: 0, max: 1, def: 0, curve: 'linear', format: pct },
   { id: 'split', label: 'RGB split', min: 0, max: 1, def: 0, curve: 'linear', format: pct },
   { id: 'zoom', label: 'Zoom', min: 1, max: 2, def: 1, curve: 'linear', format: (v) => `${v.toFixed(2)}×` },
+  // A steady turn (rpm, either way) on top of the scene's own motion; 0 = none. Centre-zero, for a knob.
+  { id: 'spin', label: 'Spin', min: -30, max: 30, def: 0, curve: 'linear', format: formatSpin },
 ];
 
 export const PARAM_IDS = PARAMS.map((p) => p.id);

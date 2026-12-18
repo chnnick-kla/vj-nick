@@ -20,7 +20,7 @@ export interface HudInfo {
 
 const KEYS = `SPACE tap = tempo (LIVE: each press = a hit) · hold = build · release = drop
 Q shapes · W tunnel · E camera · T custom · again / 1-9 = look
-S strobe (LIVE: one flash) · [ ] nudge beat · - = BPM · 0 whole BPM · ⌫ clear tempo
+S strobe (LIVE: one flash) · [ ] nudge beat · - = BPM · 0 whole BPM · ⌫ clear tempo · , . spin
 L live on/off · K MIDI learn · X mix (faders) · B blackout · O output window · F fullscreen · H hide UI · / keys · TAB auto/manual`;
 
 /**
@@ -69,7 +69,7 @@ export class Hud {
   update(h: HudInfo) {
     const s = h.state;
     const beatInBar = s.bpm > 0 ? Math.floor(s.barPhase * 4) : -1;
-    const bpmText = h.live ? 'NO CLOCK' : s.bpm > 0 ? `${s.bpm.toFixed(h.roundBpm ? 0 : 1)} BPM${h.locked ? '' : '?'}${h.snapped ? ' ♪' : ''}` : '— BPM';
+    const bpmText = h.live ? 'NO CLOCK' : h.manual && !h.locked && !h.snapped ? 'TAP SPACE' : s.bpm > 0 ? `${s.bpm.toFixed(h.roundBpm ? 0 : 1)} BPM${h.locked ? '' : '?'}${h.snapped ? ' ♪' : ''}` : '— BPM';
     const flags = [s.section.toUpperCase(), h.strobeActive ? 'STROBE' : '', h.camera].filter(Boolean).join(' · ');
     const buildPct = h.build >= 0 ? Math.round(h.build * 100) : -1;
     // Live: the dot lights on each hit and goes out as its pulse plays out.

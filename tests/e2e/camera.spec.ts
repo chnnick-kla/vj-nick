@@ -51,7 +51,8 @@ const info = (page: Page) =>
 async function start(page: Page, mode: 'ok' | 'deny') {
   await page.addInitScript(fakeCamera, mode);
   await page.goto('/');
-  await page.getByRole('button', { name: 'Visuals only' }).click();
+  await page.locator('#start-btn').click(); // default: Manual, no sound
+  await expect(page.locator('#start')).toBeHidden();
   await press(page, 'KeyH', 'h');
   await press(page, 'KeyE', 'e');
 }

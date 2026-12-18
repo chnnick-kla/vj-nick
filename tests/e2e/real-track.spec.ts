@@ -18,7 +18,9 @@ test.use({ injectWav: TRACK, injectOffset: OFFSET });
 
 test('manual session on Same LA: tap on the grid, hold the 16-bar build, drop on the labelled downbeat', async ({ page, consoleErrors }, info) => {
   await page.goto('/');
-  await page.getByRole('button', { name: 'Start with audio' }).click();
+  await page.locator('#start label', { hasText: 'Microphone or line-in' }).click();
+  await page.locator('#start-btn').click();
+  await expect(page.locator('#start')).toBeHidden();
   await waitForAudioSeconds(page, 0.5);
 
   // Track time -> wall seconds since the injected stream started.
