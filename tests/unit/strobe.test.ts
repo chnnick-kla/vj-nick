@@ -21,7 +21,7 @@ function baseState(): MusicState {
   return {
     time: 0, bpm: 128, confidence: 1, beatConfidence: 1, beatPhase: 0, barPhase: 0, beatIndex: -1, lastBeatTime: 0,
     bands: { sub: 0, bass: 0, mid: 0, high: 0 }, levels: { sub: 0.5, bass: 0.5, mid: 0.5, high: 0.5 },
-    energy: 0.8, beatPulse: 0, section: 'calm', buildProgress: 0, sectionStart: 0, dropTime: -1, downbeatIndex: -1, rollRate: 0, expectedDrop: -1, gap: false,
+    energy: 0.8, beatPulse: 0, section: 'calm', buildProgress: 0, sectionStart: 0, dropTime: -1, dropConfidence: 1, downbeatIndex: -1, rollRate: 0, expectedDrop: -1, gap: false,
     kickPresence: 3, spectrum: new Float32Array(64),
   };
 }
@@ -32,6 +32,8 @@ interface Scenario {
   /** Section at time t (and drop time if in a drop). */
   section: (t: number) => { section: Section; dropTime?: number; buildProgress?: number; expectedDrop?: number };
   beatConfidence?: (t: number) => number;
+  /** The detector's dropConfidence (default 1). */
+  dropConfidence?: number;
   /** Beat grid offset (first beat time). */
   offset?: number;
 }
@@ -73,6 +75,7 @@ function run(strobe: Strobe, sc: Scenario, gate: Gate = {}): Frame[] {
     s.dropTime = lastDrop;
     s.sectionStart = sec.section === 'drop' ? lastDrop : 0;
     s.beatConfidence = sc.beatConfidence ? sc.beatConfidence(t) : 1;
+    s.dropConfidence = sc.dropConfidence ?? 1;
     const f = strobe.update(s, { canStart: () => gate.canStart?.(t) ?? true, recent: () => (gate.prior ?? []).filter((x) => x <= t && x > t - 1) });
     frames.push({ t, v: f.overlay, ...f });
   }
@@ -236,6 +239,12 @@ describe('Strobe', () => {
       expect(onsets(run(enabled(), { ...grooveBuildDrop(), beatConfidence: () => conf }))).toHaveLength(BURST_BEATS);
     });
   }
+
+  it('only a high-tier drop strobes (dropConfidence >= 0.7); the beat gate still applies on top', () => {
+    expect(onsets(run(enabled(), { ...grooveBuildDrop(), beatConfidence: () => 1, dropConfidence: 0.69 }))).toHaveLength(0);
+    expect(onsets(run(enabled(), { ...grooveBuildDrop(), beatConfidence: () => 1, dropConfidence: 0.7 }))).toHaveLength(BURST_BEATS);
+    expect(onsets(run(enabled(), { ...grooveBuildDrop(), beatConfidence: () => 0.3, dropConfidence: 1 }))).toHaveLength(0);
+  });
 
   it('does not start when the limiter is busy (canStart false at the drop)', () => {
     const sc = grooveBuildDrop();

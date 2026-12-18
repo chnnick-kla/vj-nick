@@ -25,10 +25,16 @@ export interface ParsedMessage extends MidiControl {
   value: number;
 }
 
-/** The key a control stands for (KeyboardEvent.code and .key). */
+/** The key a control stands for (KeyboardEvent.code and .key), and whether Shift was held (Shift+Tab, Shift+1). */
 export interface KeyBinding {
   code: string;
   key: string;
+  shift?: boolean;
+}
+
+/** A copy that keeps `shift` only when it is set (so old bindings and their JSON stay as they were). */
+function keyOf(k: KeyBinding): KeyBinding {
+  return k.shift ? { code: k.code, key: k.key, shift: true } : { code: k.code, key: k.key };
 }
 
 export interface KeyAction extends KeyBinding {
@@ -128,7 +134,12 @@ export function controlLabel(c: MidiControl) {
 }
 
 /** What a key code reads as in the mapping list. */
-export function keyLabel(b: KeyBinding) {
+export function keyLabel(b: KeyBinding): string {
+  if (b.shift) {
+    // Shift+1 types "!": name the key by its code instead.
+    const base = /^(?:Key|Digit)(.)$/.exec(b.code)?.[1] ?? keyLabel({ code: b.code, key: b.key });
+    return `Shift+${base}`;
+  }
   if (b.code === 'Space') return 'Space';
   if (b.code === 'Tab' || b.code === 'Backspace') return b.code;
   return b.key.length === 1 ? b.key.toUpperCase() : b.key;
@@ -186,7 +197,7 @@ export class MidiMap {
   /** Step 2: the key to bind (pressing another while waiting for the pad changes it). Returns true if learn consumed it. */
   learnKeyPressed(key: KeyBinding): boolean {
     if (this.learn === 'off' || this.learnParamId) return false; // learning a fader: keys keep playing
-    this.learnKey = { code: key.code, key: key.key };
+    this.learnKey = keyOf(key);
     this.learnParamId = null;
     this.learn = 'control';
     return true;
@@ -209,7 +220,7 @@ export class MidiMap {
 
   bind(control: MidiControl, key: KeyBinding) {
     const id = controlId(control);
-    this.bindings.set(id, { control: { kind: control.kind, channel: control.channel, number: control.number }, key: { ...key } });
+    this.bindings.set(id, { control: { kind: control.kind, channel: control.channel, number: control.number }, key: keyOf(key) });
     this.cc.delete(id);
     this.onChange();
   }
@@ -402,7 +413,7 @@ export class MidiMap {
           !(control.number >= 0 && control.number <= 127)) continue;
         const c = { kind: control.kind, channel: control.channel, number: control.number };
         if (key && typeof key.code === 'string' && typeof key.key === 'string') {
-          this.bindings.set(controlId(c), { control: c, key: { code: key.code, key: key.key } });
+          this.bindings.set(controlId(c), { control: c, key: keyOf({ code: key.code, key: key.key, shift: key.shift === true }) });
         } else if (c.kind === 'cc' && isParamId(param)) {
           const m = CC_MODES.includes(mode as CcMode) ? (mode as CcMode) : 'abs';
           this.bindings.set(controlId(c), { control: c, param, mode: m, auto: auto !== false && m === 'abs' });

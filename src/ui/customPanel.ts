@@ -139,7 +139,7 @@ export class CustomPanel {
   }
 
   private entry(def: CustomShaderDef) {
-    return { name: def.name, create: () => createCustomScene(def, this.deps) };
+    return { name: def.name, create: () => createCustomScene(def, this.deps), custom: true };
   }
 
   private sceneIndex(name: string) {

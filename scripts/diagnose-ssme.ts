@@ -12,7 +12,8 @@ const args = process.argv.slice(2);
 const file = args.find((a) => a.endsWith('.json')) ?? join(ROOT, 'results-dev.json');
 const li = args.indexOf('--limit');
 const limit = li >= 0 ? Number(args[li + 1]) : Infinity;
-const results: TrackResult[] = JSON.parse(readFileSync(file, 'utf8'));
+// Clean runs only: the WAV re-read below is the unaugmented track.
+const results: TrackResult[] = (JSON.parse(readFileSync(file, 'utf8')) as TrackResult[]).filter((r) => (r.cond ?? 'clean') === 'clean');
 
 const counts: Record<string, number> = {};
 let n = 0;

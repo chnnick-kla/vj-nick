@@ -191,6 +191,19 @@ describe('FlashLimiter damps when the limit would be hit', () => {
     });
   }
 
+  it('deliberate cuts (blackout / whiteout toggles): 6 in a second damp at once and hold it; 5 or slow ones do not', () => {
+    const fast = new FlashLimiter();
+    for (let i = 0; i < 5; i++) fast.cut(i * 0.15);
+    expect(fast.blend(0.7, 1 / 60)).toBe(1); // 5 cuts: still under 3 flashes
+    fast.cut(0.75);
+    expect(fast.blend(0.75, 1 / 60)).toBeLessThan(1); // the 6th: damped on its own frame, no readback needed
+    expect(fast.blend(1.7, 1 / 60)).toBeLessThan(1); // held for the window
+    expect(fast.stats().flashes).toBe(0); // cuts are not counted as flashes
+    const slow = new FlashLimiter();
+    for (let i = 0; i < 10; i++) slow.cut(i * 0.4); // 2.5 cuts a second
+    expect(slow.blend(4, 1 / 60)).toBe(1);
+  });
+
   it('canFlash() is true on a quiet output and false while a fast flicker is being damped', () => {
     const quiet = loop(() => BLACK, 1, 2);
     expect(quiet.limiter.canFlash()).toBe(true);

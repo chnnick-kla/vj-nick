@@ -4,7 +4,11 @@ import { cameraSource } from '../visuals/camera/source.ts';
 import type { Renderer } from '../visuals/renderer.ts';
 import { Deck, MODE_KEYS, type Mode } from './deck.ts';
 import { Performer } from './performer.ts';
-import { paramDef, toNorm } from '../params.ts';
+import { PARAM_IDS, paramDef, toNorm } from '../params.ts';
+import { PALETTES } from '../visuals/palettes.ts';
+import { CueBank } from './cues.ts';
+import { MidiClock } from '../midi/clock.ts';
+import type { ClockMessage } from '../midi/midi.ts';
 
 /** Built-in scene names per mode (custom = every scene after the built-ins). */
 const MODE_SCENE: Record<Exclude<Mode, 'custom'>, string> = { shapes: 'shapes', tunnel: 'tunnel', camera: 'camera' };
@@ -14,6 +18,8 @@ const NUDGE_PHASE = 0.01;
 const NUDGE_BPM = 0.1;
 /** , and . change the mix's Spin by this many rpm (Shift: 5×). */
 const SPIN_STEP = 2;
+/** How long the HUD shows "CUE 3 SAVED" and the like (s). */
+const CUE_NOTE_SECONDS = 1.5;
 
 /**
  * Manual VJ mode glue (PLAN.md Phase 7): keyboard -> performer clock + deck -> renderer and musicState.
@@ -27,6 +33,7 @@ const SPIN_STEP = 2;
  *   0            whole-number BPM on/off                    Backspace  forget the tempo
  *   L            live mode on/off: no beat clock, every Space press is one hit and every S press one flash
  *   , .          spin slower / faster (the mix's Spin, 2 rpm a press; Shift x5)
+ *   ` then 1-9   save the look (mode + variant, palette, mix) as a cue     Shift+1-9  recall a cue
  */
 export class ManualController {
   readonly performer = new Performer();
@@ -35,6 +42,13 @@ export class ManualController {
 
   /** The audio tracker's tempo when it is confident (else 0): taps snap to it (TapTempo.hint). */
   audioBpm = 0;
+  readonly cues = new CueBank();
+  /** MIDI clock in: when ticks arrive, they set the manual beat clock (not in live mode, which has none). */
+  readonly clock = new MidiClock();
+  /** ` was pressed: the next 1-9 saves a cue there (any other key disarms it). */
+  private cueArmed = false;
+  private cueNote = '';
+  private cueNoteUntil = 0;
 
   constructor(
     private readonly renderer: Renderer,
@@ -101,6 +115,13 @@ export class ManualController {
     this.apply();
   }
 
+  /** The renderer replaced a broken custom shader: follow it to shapes, so the HUD and the next key agree. */
+  sceneFellBack() {
+    if (!this.enabledFlag || this.deck.mode !== 'custom') return;
+    this.deck.select('shapes');
+    this.apply();
+  }
+
   /** Returns whether the key was used. Call only in manual mode, and not for typing in inputs. */
   /** `t`: the event's time on this window's performance clock (main converts pop-out events). */
   keyDown(e: KeyboardEvent, t = e.timeStamp / 1000): boolean {
@@ -114,6 +135,20 @@ export class ManualController {
       this.stepSpin((e.code === 'Comma' ? -1 : 1) * SPIN_STEP * (e.shiftKey ? 5 : 1));
       return true;
     }
+    // Cues: ` then a digit saves, Shift+digit recalls (matched by code: Shift+1 reads as "!").
+    const digit = /^Digit([1-9])$/.exec(e.code);
+    if (e.code === 'Backquote' || (digit && (this.cueArmed || e.shiftKey))) {
+      if (e.repeat) return true;
+      if (e.code === 'Backquote') this.cueArmed = !this.cueArmed;
+      else {
+        const slot = Number(digit![1]) - 1;
+        if (this.cueArmed) this.saveCue(slot, t);
+        else this.recallCue(slot, t);
+        this.cueArmed = false;
+      }
+      return true;
+    }
+    if (!e.repeat) this.cueArmed = false;
     if (e.repeat) return k in MODE_KEYS || k === 's' || /^[0-9]$/.test(k);
     const mode = MODE_KEYS[k];
     if (mode) {
@@ -166,6 +201,57 @@ export class ManualController {
       return true;
     }
     return false;
+  }
+
+  /** A MIDI clock message (t: seconds on the performance clock). */
+  clockIn(kind: ClockMessage, t: number) {
+    if (kind === 'start') this.clock.start();
+    else if (kind === 'stop') this.clock.stop();
+    if (kind !== 'tick') return;
+    const g = this.clock.tick(t);
+    if (g && this.enabledFlag && !this.performer.live) this.performer.tempo.follow(g.bpm, g.anchor, t);
+  }
+
+  /** The beat clock follows a MIDI clock right now (HUD). */
+  clockLocked(t: number) {
+    return this.enabledFlag && !this.performer.live && this.clock.running(t);
+  }
+
+  /** Save the look now showing (mode + variant, palette, every mix parameter) in cue `slot` (0-8). */
+  saveCue(slot: number, t = performance.now() / 1000) {
+    const mix = Object.fromEntries(PARAM_IDS.map((id) => [id, this.renderer.params.norm(id)]));
+    this.cues.save(slot, { mode: this.deck.mode, variant: this.deck.variant, palette: this.renderer.director.paletteIndex, mix });
+    this.note(`CUE ${slot + 1} SAVED`, t);
+  }
+
+  /** Recall cue `slot`: its look (if it still exists: a custom shader may be gone), palette and mix. */
+  recallCue(slot: number, t = performance.now() / 1000) {
+    const c = this.cues.get(slot);
+    if (!c) return this.note(`CUE ${slot + 1} EMPTY`, t);
+    if (this.deck.set(c.mode, c.variant)) this.apply();
+    if (c.palette < PALETTES.length) this.renderer.director.paletteIndex = c.palette;
+    for (const id of PARAM_IDS) {
+      const v = c.mix[id];
+      if (v !== undefined) this.renderer.params.setNorm(id, v, 'cue');
+    }
+    this.note(`CUE ${slot + 1}`, t);
+  }
+
+  /** HUD text: the armed save, or a short note after a save or recall. */
+  cueText(t: number) {
+    if (this.cueArmed) return 'SAVE CUE: 1-9';
+    return t < this.cueNoteUntil ? this.cueNote : '';
+  }
+
+  private note(text: string, t: number) {
+    this.cueNote = text;
+    this.cueNoteUntil = t + CUE_NOTE_SECONDS;
+  }
+
+  /** Esc: release holds (a held build ends without a drop), end a held strobe, disarm a cue save. */
+  panic() {
+    this.releaseAll();
+    this.cueArmed = false;
   }
 
   /** Live mode (keyed purely off the VJ's presses) vs the beat clock. */

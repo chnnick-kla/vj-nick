@@ -14,6 +14,10 @@ export class SupersededError extends Error {
 }
 
 const DEFAULT_INPUT_LATENCY = 0.01;
+/** The analyzer is rebuilt after a crash at most this many times; past that it needs a reload. */
+const MAX_ANALYZER_RESTARTS = 3;
+/** A lost input is retried at once only this often (ms), so a device that keeps dropping can't loop. */
+const RETRY_GAP_MS = 3000;
 
 /**
  * Owns the AudioContext and routes one source (mic/interface or a file) through a gain
@@ -39,6 +43,18 @@ export class AudioInput {
   sourceLabel = '';
   /** deviceId of the mic actually opened (may differ from the one asked for, e.g. ''). */
   activeDeviceId = '';
+  /**
+   * Plain-language trouble for the message line, per kind ('audio' = the context, 'input' = the mic or
+   * line-in, 'analyzer' = the worklet); null once it recovered. Called once per change of state.
+   */
+  onStatus: (kind: 'audio' | 'input' | 'analyzer', text: string | null) => void = () => {};
+  /** The open mic / line-in track (null for a file). */
+  private micTrack: MediaStreamTrack | null = null;
+  /** The input that went away, re-opened when it comes back (devicechange). */
+  private lost: { deviceId: string; label: string } | null = null;
+  private lastRetry = 0;
+  private restarts = 0;
+  private recording = false;
 
   constructor() {
     this.analyser.fftSize = 2048;
@@ -56,15 +72,76 @@ export class AudioInput {
 
   async init() {
     await this.ctx.audioWorklet.addModule(workletUrl);
-    this.node = new AudioWorkletNode(this.ctx, 'drop-analyzer', { numberOfOutputs: 1 });
-    this.node.port.onmessage = (e: MessageEvent<WorkletMessage>) => {
-      if (e.data.type === 'audio') this.onAudio(e.data);
-      else this.onFrame(e.data);
-    };
-    this.gain.connect(this.node);
-    // Output is silent; connecting it keeps the node pulled by the graph in every browser.
-    this.node.connect(this.ctx.destination);
+    this.createNode();
+    // The OS or browser can suspend the context (Safari: "interrupted", e.g. a call or another app taking
+    // the device). Try to resume; if that needs a gesture, the next click or key does it.
+    this.ctx.onstatechange = () => this.checkState();
+    navigator.mediaDevices?.addEventListener?.('devicechange', () => void this.retryLost());
     await this.ctx.resume();
+  }
+
+  private createNode() {
+    const node = (this.node = new AudioWorkletNode(this.ctx, 'drop-analyzer', { numberOfOutputs: 1 }));
+    node.port.onmessage = (e: MessageEvent<WorkletMessage>) => {
+      if (e.data.type === 'audio') this.onAudio(e.data);
+      else {
+        this.onFrame(e.data);
+        if (this.restarts) this.onStatus('analyzer', null);
+      }
+    };
+    // A crash inside the analyzer stops all analysis: build a fresh one (same input, state reset).
+    node.onprocessorerror = () => {
+      if (node !== this.node) return;
+      node.port.onmessage = null;
+      node.disconnect();
+      this.gain.disconnect(node);
+      if (++this.restarts > MAX_ANALYZER_RESTARTS) {
+        this.onStatus('analyzer', 'Audio analysis keeps crashing: reload the page');
+        return;
+      }
+      this.onStatus('analyzer', 'Audio analysis crashed: restarting it…');
+      this.createNode();
+      // A recording continues on the new node (so stopping it still gets its last chunk), with a gap.
+      if (this.recording) this.setRecording(true);
+      this.onSourceChange();
+    };
+    this.gain.connect(node);
+    node.port.postMessage({ type: 'gain', value: this.gain.gain.value }); // a Gain set before init, or a rebuilt node
+    // Output is silent; connecting it keeps the node pulled by the graph in every browser.
+    node.connect(this.ctx.destination);
+  }
+
+  private resumeOnGesture = () => {
+    removeEventListener('pointerdown', this.resumeOnGesture, true);
+    removeEventListener('keydown', this.resumeOnGesture, true);
+    void this.ctx.resume().catch(() => {});
+  };
+
+  private checkState() {
+    const state = this.ctx.state as AudioContextState | 'interrupted';
+    if (state === 'running') this.onStatus('audio', null);
+    else if (state === 'closed') this.onStatus('audio', 'Audio stopped: reload the page');
+    else {
+      this.onStatus('audio', 'Audio paused by the system: resuming… (click or press a key if it stays paused)');
+      void this.ctx.resume().catch(() => {});
+      addEventListener('pointerdown', this.resumeOnGesture, true);
+      addEventListener('keydown', this.resumeOnGesture, true);
+    }
+  }
+
+  /** The lost input is back (or a retry is due): open it again. */
+  private async retryLost() {
+    const lost = this.lost;
+    if (!lost || this.mode !== 'mic') return;
+    const devices = await this.listDevices().catch(() => []);
+    if (lost.deviceId && !devices.some((d) => d.deviceId === lost.deviceId)) return;
+    if (!lost.deviceId && !devices.length) return;
+    this.lastRetry = performance.now();
+    try {
+      await this.useMic(lost.deviceId || undefined);
+    } catch {
+      /* still gone: the message stays up, the next devicechange tries again */
+    }
   }
 
   async listDevices(): Promise<InputDevice[]> {
@@ -99,6 +176,16 @@ export class AudioInput {
     this.inputLatency = settings.latency ?? DEFAULT_INPUT_LATENCY;
     this.activeDeviceId = settings.deviceId ?? deviceId ?? '';
     this.sourceLabel = track?.label || 'Microphone';
+    this.micTrack = track ?? null;
+    this.lost = null;
+    this.onStatus('input', null);
+    // Unplugged, or taken by the OS: say so, and re-open it when it comes back.
+    if (track) track.onended = () => {
+      if (track !== this.micTrack) return;
+      this.lost = { deviceId: this.activeDeviceId, label: this.sourceLabel };
+      this.onStatus('input', `Audio input "${this.sourceLabel}" disconnected: plug it back in or pick another input`);
+      if (performance.now() - this.lastRetry > RETRY_GAP_MS) void this.retryLost();
+    };
   }
 
   async useFile(file: File) {
@@ -114,17 +201,23 @@ export class AudioInput {
       src.disconnect();
     });
     src.start();
+    this.micTrack = null;
+    this.lost = null;
+    this.onStatus('input', null);
     this.activeDeviceId = '';
     this.sourceLabel = file.name;
   }
 
   /** Start/stop sending the analyzer's input (mono, after gain) to `onAudio`. */
   setRecording(on: boolean) {
+    this.recording = on;
     this.node.port.postMessage({ type: 'record', on });
   }
 
   setGain(value: number) {
     this.gain.gain.setTargetAtTime(value, this.ctx.currentTime, 0.02);
+    // The section detector rescales its levels, so turning Gain up is not heard as the bass coming back.
+    this.node?.port.postMessage({ type: 'gain', value }); // no node before start
   }
 
   /**

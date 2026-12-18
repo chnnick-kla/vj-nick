@@ -71,6 +71,12 @@ const INHALE_HIT = 0.3;
  */
 const PRE_DROP_QUIET_SECONDS = 2;
 const BEAT_SCALE_TAU = 0.15;
+/**
+ * dropConfidence tiers (src/audio/sections.ts). High: cut + white flash (and the strobe, which has its own
+ * gate). Mid: cut only. Low: a drop palette and the intensity swell only, so a false drop doesn't slam.
+ */
+export const DROP_TIER_MID = 0.4;
+export const DROP_TIER_HIGH = 0.7;
 
 /**
  * Picks the scene and palette per section and drives the intensity curve (PLAN.md "Director").
@@ -83,6 +89,8 @@ const BEAT_SCALE_TAU = 0.15;
 export class Director {
   sceneIndex = 0;
   paletteIndex = 0;
+  /** P: keep the palette (drops, sections and phrases no longer change it; a cue or a direct set still does). */
+  paletteLocked = false;
   /** Set when the user picks a scene by hand; auto scene changes (including drop cuts) stop. */
   sceneLocked = false;
   private readonly random: () => number;
@@ -99,6 +107,9 @@ export class Director {
   private colorStep = 0;
   private sectionSince = 0;
   private flashFromInhale = false;
+  /** The last drop's tier: no white flash (mid and low), and no snap to full intensity (low). */
+  private flashNone = false;
+  private swellOnly = false;
   private beatScale = 1;
 
   constructor(private readonly opts: DirectorOptions) {
@@ -124,18 +135,22 @@ export class Director {
 
   update(state: Readonly<MusicState>, dt: number): DirectorFrame {
     let cut = false;
+    const keptPalette = this.paletteIndex;
     const section = state.section;
 
     if (state.dropTime >= 0 && state.dropTime !== this.lastDropTime) {
       this.lastDropTime = state.dropTime;
-      if (!this.sceneLocked) cut = this.changeScene('drop');
+      const tier = state.dropConfidence >= DROP_TIER_HIGH ? 2 : state.dropConfidence >= DROP_TIER_MID ? 1 : 0;
+      if (!this.sceneLocked && tier >= 1) cut = this.changeScene('drop');
       this.paletteIndex = this.pick(palettesFor('drop'), this.paletteIndex);
-      this.variation++;
+      if (tier >= 1) this.variation++;
       this.flashStart = state.time;
       this.pendingPalette = false;
       // Out of a break the drop is the exhale: the dim snapping back to full brightness (plus the cut) is
       // the hit, and the break already spent a transition, so no white flash on top.
       this.flashFromInhale = this.inhale > INHALE_HIT;
+      this.flashNone = tier < 2;
+      this.swellOnly = tier === 0;
       this.inhale = 0;
     } else if (section !== this.lastSection && section !== 'drop') {
       const bar = state.bpm > 0 ? 240 / state.bpm : 2;
@@ -182,10 +197,10 @@ export class Director {
 
     const target = section === 'build' ? INTENSITY.build + (1 - INTENSITY.build) * state.buildProgress : INTENSITY[section];
     this.intensity += (target - this.intensity) * (1 - Math.exp(-dt / INTENSITY_TAU));
-    if (section === 'drop' && state.time - this.flashStart < 0.05) this.intensity = 1;
+    if (section === 'drop' && state.time - this.flashStart < 0.05 && !this.swellOnly) this.intensity = 1;
 
     const since = state.time - this.flashStart;
-    const dropFlash = since >= 0 && since < 2 && !this.flashFromInhale ? DROP_FLASH_PEAK * Math.exp(-since / DROP_FLASH_TAU) : 0;
+    const dropFlash = since >= 0 && since < 2 && !this.flashFromInhale && !this.flashNone ? DROP_FLASH_PEAK * Math.exp(-since / DROP_FLASH_TAU) : 0;
 
     const breath = section === 'build' && state.gap ? 1 : 0;
     this.inhale += (breath - this.inhale) * (1 - Math.exp(-dt / (breath > this.inhale ? INHALE_ATTACK_TAU : INHALE_RELEASE_TAU)));
@@ -193,6 +208,7 @@ export class Director {
     const quiet = section === 'build' && (state.gap || (state.expectedDrop >= 0 && state.expectedDrop - state.time < PRE_DROP_QUIET_SECONDS));
     this.beatScale += ((quiet ? 0 : 1) - this.beatScale) * (1 - Math.exp(-dt / BEAT_SCALE_TAU));
     if (section === 'drop' && state.time - this.flashStart < 0.05) this.beatScale = 1;
+    if (this.paletteLocked) this.paletteIndex = keptPalette;
     return {
       sceneIndex: this.sceneIndex, paletteIndex: this.paletteIndex, cut, intensity: this.intensity, dropFlash,
       variation: this.variation, colorStep: this.colorStep, subdivision, inhale: this.inhale, beatScale: this.beatScale,

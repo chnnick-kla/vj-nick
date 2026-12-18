@@ -168,6 +168,7 @@ export class Performer {
     s.section = this.section;
     s.sectionStart = this.sectionStart;
     s.dropTime = this.dropTime;
+    s.dropConfidence = 1; // the VJ's drop is always a full hit (audio may have written its own)
     const building = this.section === 'build';
     const progress = building ? this.buildProgressAt(t) : 0;
     s.buildProgress = this.pendingDrop >= 0 ? 1 : progress;
@@ -199,6 +200,7 @@ export class Performer {
     s.section = this.section;
     s.sectionStart = this.sectionStart;
     s.dropTime = this.dropTime;
+    s.dropConfidence = 1; // the VJ's drop is always a full hit (audio may have written its own)
     const building = this.section === 'build';
     s.buildProgress = building ? this.buildProgressAt(t) : 0;
     s.gap = false;

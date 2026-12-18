@@ -28,6 +28,8 @@ class AnalyzerProcessor extends AudioWorkletProcessor {
   private rec = new Float32Array(sampleRate);
   private recLen = 0;
   private recTime = 0;
+  /** The Gain slider's value (the input arrives after it). */
+  private gain = 1;
 
   constructor() {
     super();
@@ -38,6 +40,10 @@ class AnalyzerProcessor extends AudioWorkletProcessor {
         this.sd = new SectionDetector(this.fx.frameRate);
         this.offset = -1;
         this.samples = 0;
+      }
+      if (e.data?.type === 'gain') {
+        this.sd.gainChanged(this.gain, e.data.value);
+        this.gain = e.data.value;
       }
       if (e.data?.type === 'record') {
         if (!e.data.on && this.recording) this.flushRecording(true);

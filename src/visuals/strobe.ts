@@ -1,4 +1,5 @@
 import type { MusicState } from '../state/musicState.ts';
+import { DROP_TIER_HIGH } from '../director/director.ts';
 
 /** Hard photosensitive cap (WCAG 2.3.1): never more than this many flashes in any 1 s window. */
 export const MAX_FLASHES_PER_SECOND = 3;
@@ -146,7 +147,7 @@ export class Strobe {
       const prior = this.enabled ? gate.recent().slice() : [];
       // Start only if the first blink fits the budget: then the strobe owns the output from this frame
       // (the limiter goes on hold), so the scene is never shown unwatched.
-      if (this.enabled && this.onDrop && period > 0 && state.section === 'drop' && !this.burst &&
+      if (this.enabled && this.onDrop && period > 0 && state.section === 'drop' && state.dropConfidence >= DROP_TIER_HIGH && !this.burst &&
         (state.beatConfidence >= STROBE_MIN_BEAT_CONFIDENCE || predicted) && this.room(gate, now, prior)) {
         const start = state.dropTime;
         this.burst = { start, end: start + BURST_BEATS * period, period, next: 0, prior, made: [], dark: false, beats: BURST_BEATS, darken: true };

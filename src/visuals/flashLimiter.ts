@@ -131,6 +131,8 @@ export class FlashLimiter {
   /** While the strobe owns the output: frames only rebase the trackers (see hold). */
   private heldUntil = -Infinity;
   private now = 0;
+  /** Times of deliberate full-screen cuts in the window (blackout / whiteout on and off; see cut). */
+  private readonly cuts: number[] = [];
 
   /** `rgba` is width*height*4 values; bytes (0..255) when `scale` is 255. */
   measure(rgba: ArrayLike<number>, time: number, scale = 255) {
@@ -205,6 +207,20 @@ export class FlashLimiter {
     this.prune();
   }
 
+  /**
+   * A deliberate full-screen cut at `time` (blackout or whiteout on or off), told before that frame's
+   * `blend`. Cuts are not counted as flashes: the measured output counts what was really shown. But a VJ who
+   * keeps cutting faster than 3 flashes a second keeps the damping on from the cuts themselves. The measured
+   * output alone can't: once the low-pass hides the flicker it looks calm, the damping lets go, and the full
+   * flicker comes back every second (worse on a slow GPU, where each frame is a bigger step).
+   */
+  cut(time: number) {
+    this.now = Math.max(this.now, time);
+    this.cuts.push(time);
+    this.prune();
+    if (this.cuts.length >= DAMP_AT) this.dampedUntil = Math.max(this.dampedUntil, time + WINDOW_SECONDS);
+  }
+
   /** Times of the transitions in the window (for the strobe's exact count). */
   recentTimes(): number[] {
     this.prune();
@@ -272,5 +288,6 @@ export class FlashLimiter {
     const cutoff = this.now - WINDOW_SECONDS;
     for (const list of Object.values(this.reversals)) while (list.length && list[0] <= cutoff) list.shift();
     while (this.transitions.length && this.transitions[0].time <= cutoff) this.transitions.shift();
+    while (this.cuts.length && this.cuts[0] <= cutoff) this.cuts.shift();
   }
 }

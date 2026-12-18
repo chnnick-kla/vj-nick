@@ -43,6 +43,8 @@ export class TapTempo {
   hint: (() => number) | null = null;
   /** The current BPM came from the hint. */
   snapped = false;
+  /** [ ] nudges added to an external clock's downbeat (its latency), so they stick while it runs. */
+  private followOffset = 0;
   /** Taps of the current series, newest last. */
   private taps: number[] = [];
   /** Beat number of each tap within the series. */
@@ -78,9 +80,23 @@ export class TapTempo {
     this.fit();
   }
 
-  /** Move the beat grid by `dt` seconds (positive = later). */
+  /** Move the beat grid by `dt` seconds (positive = later). Also the MIDI clock's latency offset (see follow). */
   nudgePhase(dt: number) {
     if (this.grid) this.grid.anchor += dt;
+    this.followOffset += dt;
+  }
+
+  /**
+   * An external clock (MIDI clock in) sets the tempo. With its downbeat (after a Start) it sets the phase too;
+   * without one (`anchor` null) the beat position at `now` stays where the taps put it.
+   */
+  follow(bpm: number, anchor: number | null, now: number) {
+    bpm = clampBpm(bpm);
+    const g = this.grid;
+    if (anchor !== null) this.grid = { bpm, anchor: anchor + this.followOffset };
+    else if (g) this.grid = { bpm, anchor: now - ((now - g.anchor) / (60 / g.bpm)) * (60 / bpm) };
+    else this.grid = { bpm, anchor: now };
+    this.snapped = false;
   }
 
   /** Change the BPM by `d`, keeping the beat position at `now` where it is. */
@@ -96,6 +112,7 @@ export class TapTempo {
 
   clear() {
     this.grid = null;
+    this.followOffset = 0;
     this.taps = [];
     this.beats = [];
   }
@@ -158,7 +175,7 @@ function clampBpm(bpm: number) {
 }
 
 /** Least-squares line y = slope * x + intercept. */
-function lsq(x: readonly number[], y: readonly number[]) {
+export function lsq(x: readonly number[], y: readonly number[]) {
   const n = x.length;
   let sx = 0, sy = 0;
   for (let i = 0; i < n; i++) {

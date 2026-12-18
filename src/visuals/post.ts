@@ -9,8 +9,9 @@ void main() {
 `;
 
 /**
- * Scene (zoom, RGB split, hue shift: the mix parameters) + overlay (drop flash / strobe), dimmed, trails
- * (max against the decayed previous output), then low-passed against the previous output (flash limiter).
+ * Scene (zoom, RGB split, hue shift: the mix parameters; glitch, invert: momentary FX) + overlay (drop flash /
+ * strobe), dimmed, trails (max against the decayed previous output), whiteout, then low-passed against the
+ * previous output (flash limiter).
  * The mix parameters touch the scene only: the strobe and drop flash stay their own colour.
  */
 const compositeShader = /* glsl */ `
@@ -26,17 +27,30 @@ uniform float uZoom;        // >= 1, about the centre
 uniform float uSplit;       // RGB split offset (UV units)
 uniform mat3 uHue;          // hue rotation (identity = none)
 uniform float uTrail;       // previous output kept this frame (0 = no trails)
+uniform float uWhite;       // > 0: whiteout, solid white at this level (wins over everything but the limiter)
+uniform float uInvert;      // 1 = invert the scene (momentary FX)
+uniform float uGlitch;      // 1 = glitch: shifted slices and extra RGB split (momentary FX)
+uniform float uSeed;        // the glitch's slices re-roll when this changes
+float hash(float n) { return fract(sin(n) * 43758.5453); }
 void main() {
   vec2 uv = 0.5 + (vUv - 0.5) / uZoom;
+  float split = uSplit;
+  if (uGlitch > 0.0) {
+    float band = floor(vUv.y * 24.0);
+    if (hash(band + uSeed * 13.1) > 0.6) uv.x = fract(uv.x + (hash(band * 7.3 + uSeed) - 0.5) * 0.2 * uGlitch);
+    split += 0.01 * uGlitch;
+  }
   vec3 c;
-  if (uSplit > 0.0) {
-    vec2 o = vec2(uSplit, 0.0);
+  if (split > 0.0) {
+    vec2 o = vec2(split, 0.0);
     c = vec3(texture2D(uScene, uv + o).r, texture2D(uScene, uv).g, texture2D(uScene, uv - o).b);
   } else c = texture2D(uScene, uv).rgb;
   c = max(uHue * c, 0.0);
+  if (uInvert > 0.5) c = 1.0 - min(c, 1.0);
   c = mix(c * uSceneDim, uOverlayColor, uOverlay) * uDim;
   vec3 p = texture2D(uPrev, vUv).rgb;
   c = max(c, p * uTrail);
+  if (uWhite > 0.0) c = vec3(uWhite);
   gl_FragColor = vec4(mix(p, c, uBlend), 1.0);
 }
 `;
@@ -103,6 +117,11 @@ export interface PostFrame {
   split?: number;
   hue?: number;
   trail?: number;
+  /** Whiteout level (0 = off) and the momentary FX. */
+  white?: number;
+  invert?: boolean;
+  glitch?: number;
+  seed?: number;
 }
 
 /**
@@ -130,12 +149,18 @@ export class PostChain {
     uSplit: { value: 0 },
     uHue: { value: new THREE.Matrix3() },
     uTrail: { value: 0 },
+    uWhite: { value: 0 },
+    uInvert: { value: 0 },
+    uGlitch: { value: 0 },
+    uSeed: { value: 0 },
   });
   private lastHue = 0;
   private readonly blit = pass(blitShader, { uSrc: { value: null } });
   private readonly down = pass(downsampleShader, { uSrc: { value: null }, uSrcTexel: { value: new THREE.Vector2() } });
   private readonly buffers: Uint8Array[] = [];
   private inFlight = 0;
+  /** Bumped by reset(): reads started before it no longer count as in flight. */
+  private generation = 0;
   private first = true;
 
   constructor(private readonly gl: THREE.WebGLRenderer) {}
@@ -171,6 +196,10 @@ export class PostChain {
       this.lastHue = hue;
     }
     u.uTrail.value = this.first ? 0 : (f.trail ?? 0);
+    u.uWhite.value = f.white ?? 0;
+    u.uInvert.value = f.invert ? 1 : 0;
+    u.uGlitch.value = f.glitch ?? 0;
+    u.uSeed.value = f.seed ?? 0;
     this.first = false;
     gl.setRenderTarget(next);
     gl.render(this.composite.scene, this.camera);
@@ -189,13 +218,25 @@ export class PostChain {
     const { width, height } = this.measureTarget;
     if (this.inFlight >= 3) return null;
     const buf = this.buffers.pop() ?? new Uint8Array(width * height * 4);
+    const gen = this.generation;
     this.inFlight++;
     try {
       await this.gl.readRenderTargetPixelsAsync(this.measureTarget, 0, 0, width, height, buf);
-      return { pixels: buf, width, height };
+      return gen === this.generation ? { pixels: buf, width, height } : null;
     } finally {
-      this.inFlight--;
+      if (gen === this.generation) this.inFlight--;
     }
+  }
+
+  /**
+   * After a context loss: reads in flight belong to the old context (they may never settle), so stop
+   * waiting for them, and start the next frame without blending against the (now undefined) previous output.
+   */
+  reset() {
+    this.generation++;
+    this.inFlight = 0;
+    this.buffers.length = 0;
+    this.first = true;
   }
 
   /** Hand a buffer from readMeasure back for reuse. */

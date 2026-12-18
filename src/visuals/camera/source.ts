@@ -12,11 +12,18 @@ export class CameraSource {
   private stream: MediaStream | null = null;
   private starting: Promise<void> | null = null;
   private generation = 0;
+  /** The camera went away while on: re-opened when a device comes back (devicechange). */
+  private lost = false;
+  /** Plain-language trouble for the message line (null = fine). Called once per change. */
+  onStatus: (text: string | null) => void = () => {};
 
   constructor() {
     this.video = document.createElement('video');
     this.video.muted = true;
     this.video.playsInline = true;
+    navigator.mediaDevices?.addEventListener?.('devicechange', () => {
+      if (this.lost) void this.start();
+    });
   }
 
   /** A frame is available. */
@@ -43,9 +50,21 @@ export class CameraSource {
         }
         this.stream = stream;
         this.video.srcObject = stream;
+        // Unplugged (or taken by another app): say so; E or the camera coming back re-opens it.
+        const track = stream.getVideoTracks()[0];
+        if (track) track.onended = () => {
+          if (stream !== this.stream) return;
+          this.release();
+          this.status = 'error';
+          this.error = 'Camera disconnected';
+          this.lost = true;
+          this.onStatus('Camera disconnected: plug it back in, or press E to retry');
+        };
         await this.video.play();
         if (gen !== this.generation) return; // stop() already released the stream
         this.status = 'on';
+        if (this.lost) this.onStatus(null);
+        this.lost = false;
       } catch (e) {
         if (gen !== this.generation) return;
         const name = (e as DOMException).name;
@@ -60,12 +79,18 @@ export class CameraSource {
   }
 
   stop() {
+    this.release();
+    if (this.status !== 'denied') this.status = 'off';
+    if (this.lost) this.onStatus(null);
+    this.lost = false;
+  }
+
+  private release() {
     this.generation++;
     this.starting = null;
     for (const t of this.stream?.getTracks() ?? []) t.stop();
     this.stream = null;
     this.video.srcObject = null;
-    if (this.status !== 'denied') this.status = 'off';
   }
 }
 

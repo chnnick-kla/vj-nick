@@ -19,12 +19,12 @@ const drop = (page: Page) => page.evaluate(() => {
 });
 
 /** Key events dispatched in the page, so their timing doesn't go through the test runner. */
-async function key(page: Page, type: 'keydown' | 'keyup', code: string, key: string) {
-  await page.evaluate(([type, code, key]) => window.dispatchEvent(new KeyboardEvent(type, { code, key, bubbles: true })), [type, code, key]);
+async function key(page: Page, type: 'keydown' | 'keyup', code: string, key: string, shiftKey = false) {
+  await page.evaluate(([type, code, key, shiftKey]) => window.dispatchEvent(new KeyboardEvent(type as string, { code: code as string, key: key as string, shiftKey: shiftKey as boolean, bubbles: true })), [type, code, key, shiftKey]);
 }
-async function press(page: Page, code: string, k: string) {
-  await key(page, 'keydown', code, k);
-  await key(page, 'keyup', code, k);
+async function press(page: Page, code: string, k: string, shift = false) {
+  await key(page, 'keydown', code, k, shift);
+  await key(page, 'keyup', code, k, shift);
 }
 /** Tap space n times at `bpm` (in-page timers). */
 async function tapSpace(page: Page, bpm: number, n: number) {
@@ -148,14 +148,17 @@ test.describe('manual VJ mode', () => {
     expect((await drop(page)).section).toBe('calm');
   });
 
-  test('Tab switches to auto and back', async ({ page }) => {
+  test('Shift+Tab switches to auto and back; a stray Tab does nothing', async ({ page }) => {
     await press(page, 'Tab', 'Tab');
+    await frames(page);
+    expect((await drop(page)).manual).toBe(true);
+    await press(page, 'Tab', 'Tab', true);
     await frames(page);
     let s = await drop(page);
     expect(s.manual).toBe(false);
     expect(s.onDrop).toBe(true);
     await expect(page.locator('#hud .mode')).toHaveText('AUTO');
-    await press(page, 'Tab', 'Tab');
+    await press(page, 'Tab', 'Tab', true);
     await frames(page);
     s = await drop(page);
     expect(s.manual).toBe(true);
@@ -182,13 +185,13 @@ test.describe('manual VJ mode', () => {
     expect((await drop(page)).scene).toBe('tunnel');
   });
 
-  test('Tab to auto with no audio forgets the manual drop', async ({ page }) => {
+  test('Shift+Tab to auto with no audio forgets the manual drop', async ({ page }) => {
     await key(page, 'keydown', 'Space', ' ');
     await page.waitForTimeout(500);
     await key(page, 'keyup', 'Space', ' ');
     await page.waitForTimeout(100);
     expect((await drop(page)).section).toBe('drop');
-    await press(page, 'Tab', 'Tab');
+    await press(page, 'Tab', 'Tab', true);
     await frames(page);
     const s = await drop(page);
     expect(s.section).toBe('calm');

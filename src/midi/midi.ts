@@ -3,6 +3,9 @@ import { type KeyAction, MidiMap, type ParamAction } from './map.ts';
 
 const STORAGE_KEY = 'drop.midi.bindings';
 
+export type ClockMessage = 'tick' | 'start' | 'continue' | 'stop';
+const CLOCK: Readonly<Record<number, ClockMessage>> = { 0xf8: 'tick', 0xfa: 'start', 0xfb: 'continue', 0xfc: 'stop' };
+
 export type MidiStatus = 'off' | 'starting' | 'on' | 'unsupported' | 'denied';
 
 /**
@@ -19,6 +22,8 @@ export class MidiInput {
   onAction: (a: KeyAction, timeStamp: number) => void = () => {};
   /** A fader / knob bound to a parameter moved it (already picked up / stepped). */
   onParam: (a: ParamAction) => void = () => {};
+  /** MIDI clock in (0xF8 tick, 0xFA start, 0xFB continue, 0xFC stop), with the event's timestamp (ms). */
+  onClock: (kind: ClockMessage, timeStamp: number) => void = () => {};
   /** Status, devices, learn state or bindings changed (redraw the panel / HUD). */
   onChange: () => void = () => {};
   private access: MIDIAccess | null = null;
@@ -112,6 +117,8 @@ export class MidiInput {
 
   private message(e: MIDIMessageEvent) {
     if (!e.data) return;
+    const clock = CLOCK[e.data[0]];
+    if (clock) return this.onClock(clock, e.timeStamp);
     const learning = this.map.learn === 'control';
     const action = this.map.handle(e.data);
     if (learning && this.map.learn === 'off') this.onChange(); // just bound

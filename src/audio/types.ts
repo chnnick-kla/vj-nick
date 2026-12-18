@@ -20,8 +20,10 @@ export interface Feature {
   kickFlux: number;
   /** Half-wave-rectified spectral flux over all bins. */
   flux: number;
-  /** RMS of the time-domain frame. */
+  /** RMS of the time-domain frame (after the DC blocker). */
   rms: number;
+  /** Largest |sample| of the hop as it arrived (before the DC blocker): clipping shows here. */
+  peak: number;
   /** Log-spaced magnitude spectrum for display (SPECTRUM_BINS values, 0..~1). */
   spectrum: Float32Array;
 }

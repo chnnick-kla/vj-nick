@@ -32,6 +32,11 @@ export interface MusicState {
   sectionStart: number;
   /** AudioContext time of the last drop's downbeat, or -1. */
   dropTime: number;
+  /**
+   * 0..1, how sure the detector is that the last drop is one (sections.ts). The director tiers the hit on
+   * it: high = cut + flash (+ the strobe), mid = cut only, low = palette and swell only. 1 in manual.
+   */
+  dropConfidence: number;
   /** Beat index of the last drop's downbeat, or -1. Bars/phrases count from here (see bars.ts). */
   downbeatIndex: number;
   /** Beat-synchronous kick score from the tracker (< 0.5 = kickless). */
@@ -62,6 +67,7 @@ export const musicState: MusicState = {
   buildProgress: 0,
   sectionStart: 0,
   dropTime: -1,
+  dropConfidence: 1,
   downbeatIndex: -1,
   kickPresence: 0,
   rollRate: 0,
@@ -83,11 +89,15 @@ export function resetMusicState() {
   }
   Object.assign(musicState, {
     energy: 0, bpm: 0, confidence: 0, beatConfidence: 0, beatIndex: -1, lastBeatTime: 0,
-    section: 'calm', buildProgress: 0, sectionStart: 0, dropTime: -1, downbeatIndex: -1, kickPresence: 0, rollRate: 0, expectedDrop: -1, gap: false,
+    section: 'calm', buildProgress: 0, sectionStart: 0, dropTime: -1, dropConfidence: 1, downbeatIndex: -1, kickPresence: 0, rollRate: 0, expectedDrop: -1, gap: false,
   });
 }
 
-export function applyFrame(msg: AnalysisFrame) {
+/**
+ * `clock`: also take the analyzer's beat and section. Manual and Live pass false: there the performer owns
+ * them, and writing the analyzer's between frames would flash its section (e.g. a breakdown) and drop time.
+ */
+export function applyFrame(msg: AnalysisFrame, clock = true) {
   const { feature: f, beat } = msg;
   musicState.bands = f.bands;
   for (const k of Object.keys(peaks) as (keyof Bands)[]) {
@@ -97,6 +107,7 @@ export function applyFrame(msg: AnalysisFrame) {
   musicState.spectrum = f.spectrum;
   peakRms = Math.max(f.rms, peakRms * PEAK_DECAY, 1e-4);
   musicState.energy += 0.2 * (f.rms / peakRms - musicState.energy);
+  if (!clock) return;
   musicState.bpm = beat.bpm;
   musicState.confidence = beat.confidence;
   musicState.beatConfidence = beat.beatConfidence;
@@ -108,6 +119,7 @@ export function applyFrame(msg: AnalysisFrame) {
   musicState.buildProgress = sec.buildProgress;
   musicState.sectionStart = sec.sectionStart;
   musicState.dropTime = sec.dropTime;
+  musicState.dropConfidence = sec.dropConfidence;
   musicState.downbeatIndex = sec.downbeatIndex;
   musicState.rollRate = sec.rollRate;
   musicState.expectedDrop = sec.expectedDrop;

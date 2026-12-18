@@ -34,11 +34,11 @@ function fakeCamera(mode: 'ok' | 'deny') {
   };
 }
 
-const press = (page: Page, code: string, key: string) =>
-  page.evaluate(([code, key]) => {
-    window.dispatchEvent(new KeyboardEvent('keydown', { code, key, bubbles: true }));
-    window.dispatchEvent(new KeyboardEvent('keyup', { code, key, bubbles: true }));
-  }, [code, key]);
+const press = (page: Page, code: string, key: string, shiftKey = false) =>
+  page.evaluate(([code, key, shiftKey]) => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { code, key, shiftKey, bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { code, key, shiftKey, bubbles: true }));
+  }, [code, key, shiftKey] as const);
 const info = (page: Page) =>
   page.evaluate(() => {
     const d = (window as any).__drop;
@@ -86,7 +86,7 @@ test('camera: blocked permission shows CAM BLOCKED and the filter still draws (p
 test('camera: auto mode turns the camera off and never shows it', async ({ page }) => {
   await start(page, 'ok');
   await page.waitForFunction(() => (window as any).__drop.camera.ready, null, { timeout: 10_000 });
-  await press(page, 'Tab', 'Tab');
+  await press(page, 'Tab', 'Tab', true);
   await page.waitForTimeout(300);
   const s = await info(page);
   expect(s.status).toBe('off');
@@ -97,10 +97,10 @@ test('camera: auto mode turns the camera off and never shows it', async ({ page 
   expect((await info(page)).scene).not.toBe('camera');
 });
 
-test('camera: E, Tab, Tab, E in quick succession still ends with a live camera', async ({ page }) => {
+test('camera: E, Shift+Tab, Shift+Tab, E in quick succession still ends with a live camera', async ({ page }) => {
   await start(page, 'ok');
-  await press(page, 'Tab', 'Tab');
-  await press(page, 'Tab', 'Tab');
+  await press(page, 'Tab', 'Tab', true);
+  await press(page, 'Tab', 'Tab', true);
   await press(page, 'KeyE', 'e');
   await page.waitForFunction(() => (window as any).__drop.camera.ready, null, { timeout: 10_000 });
   expect((await info(page)).status).toBe('on');

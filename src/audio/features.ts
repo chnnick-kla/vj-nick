@@ -12,6 +12,11 @@ const BAND_EDGES: [keyof Bands, number, number][] = [
   ['high', 4000, Infinity],
 ];
 const LOW_FLUX_MAX_HZ = 250;
+/**
+ * DC blocker before the FFT: a one-pole high-pass at this corner. A DC offset (cheap interfaces) leaks
+ * into the lowest bins through the window, and the 20-60 Hz band is what the drop detector reads.
+ */
+const DC_BLOCK_HZ = 5;
 const KICK_FLUX_MAX_HZ = 120;
 
 /** Streaming FFT feature extractor. Push mono PCM in any block size; get one Feature per hop. */
@@ -23,6 +28,10 @@ export class FeatureExtractor {
   private ringPos = 0;
   private sinceHop = 0;
   private totalSamples = 0;
+  private readonly dcPole: number;
+  private dcX = 0;
+  private dcY = 0;
+  private peak = 0;
   private readonly window: Float32Array;
   private readonly re: Float32Array;
   private readonly im: Float32Array;
@@ -41,6 +50,7 @@ export class FeatureExtractor {
     this.hopSize = opts.hopSize ?? 512;
     if (n & (n - 1)) throw new Error('fftSize must be a power of 2');
     this.frameRate = sampleRate / this.hopSize;
+    this.dcPole = 1 - (2 * Math.PI * DC_BLOCK_HZ) / sampleRate;
     this.ring = new Float32Array(n);
     this.re = new Float32Array(n);
     this.im = new Float32Array(n);
@@ -85,12 +95,17 @@ export class FeatureExtractor {
     const out: Feature[] = [];
     const n = this.fftSize;
     for (let i = 0; i < samples.length; i++) {
-      this.ring[this.ringPos] = samples[i];
+      const x = samples[i];
+      this.peak = Math.max(this.peak, Math.abs(x));
+      this.dcY = x - this.dcX + this.dcPole * this.dcY;
+      this.dcX = x;
+      this.ring[this.ringPos] = this.dcY;
       this.ringPos = (this.ringPos + 1) % n;
       this.totalSamples++;
       if (++this.sinceHop === this.hopSize) {
         this.sinceHop = 0;
         out.push(this.analyze());
+        this.peak = 0;
       }
     }
     return out;
@@ -151,6 +166,7 @@ export class FeatureExtractor {
       kickFlux,
       flux,
       rms: Math.sqrt(sumSq / n),
+      peak: this.peak,
       spectrum,
     };
   }
