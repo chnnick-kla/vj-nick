@@ -11,7 +11,7 @@ The goal is EDM-style visuals (strobes, moving shapes, colors) that follow the b
 
 **Decisions made:** web app (WebGL + Web Audio), and audio comes in from a mic or line-in (mixer booth/record out into an audio interface). rekordbox sync comes later as an optional add-on.
 
-Project lives in `/Users/nick.chen/Klaviyo/SideProject`. Status: Phases 1-3 done (Phase 3 built 2026-11-18, not yet reviewed by a fresh agent). Real-track findings (2026-11-19, `test-tracks/same-la.wav`, 135 BPM):
+Status: Phases 1-3 done (Phase 3 built 2026-11-18, not yet reviewed by a fresh agent). Real-track findings (2026-11-19, `test-tracks/same-la.wav`, 135 BPM):
 - The clean file finds the main build and drop (drop at 78.45 s matches the user's mark).
 - The first half of the 16-bar build reads as breakdown.
 - There is probably a false "drop" at 23 s.
